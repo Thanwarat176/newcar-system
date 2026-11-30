@@ -694,17 +694,17 @@ export default function FlowAssessmentModal({ open, requestId, vehicleNo, docume
                   </div>
                 </section>
                 <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-                    <section className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h4 className="text-xs font-semibold text-slate-800">ข้อมูลคนขับ</h4><p className="mb-3 mt-1 text-[10px] text-slate-400">รถคันที่ {selectedCar?.vehicle_no || "-"} · {selectedCar?.unit_code || displayDocumentNo || "-"}</p><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2">
+                  <div className="grid grid-cols-1">
+                    <section className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/60 p-4"><h4 className="text-xs font-semibold text-slate-800">ข้อมูลคนขับ</h4><p className="mb-3 mt-1 text-[10px] text-slate-400">รถคันที่ {selectedCar?.vehicle_no || "-"} · {selectedCar?.unit_code || displayDocumentNo || "-"}</p><div className="grid gap-3">
                       {DRIVER_FIELDS.map(field => (
-                        <div key={field.key}>
-                          <label htmlFor={`vehicle-${field.key}`} className="mb-1.5 block text-[10px] text-slate-500">{field.label}</label>
+                        <div key={field.key} className="grid min-w-0 gap-1.5 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-center sm:gap-3">
+                          <label htmlFor={`vehicle-${field.key}`} className="block text-[10px] text-slate-500">{field.label}</label>
                           <input id={`vehicle-${field.key}`} type={field.type} disabled={busy}
                             value={vehicleExtraForm[field.key]} onChange={event => updateExtra(field.key, event.target.value)}
                             className={inputClass} />
                         </div>
                       ))}
-                      <div className="sm:col-span-2 lg:col-span-1 2xl:col-span-2"><label className="mb-1.5 block text-[10px] text-slate-500" htmlFor="vehicle-remark">หมายเหตุ</label><textarea id="vehicle-remark" rows={3} disabled={busy} value={vehicleExtraForm.remark} onChange={e => updateExtra("remark", e.target.value)} className={`${inputClass} h-auto py-2.5`} /></div>
+                      <div className="grid min-w-0 gap-1.5 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-start sm:gap-3"><label className="block text-[10px] text-slate-500" htmlFor="vehicle-remark">หมายเหตุ</label><textarea id="vehicle-remark" rows={3} disabled={busy} value={vehicleExtraForm.remark} onChange={e => updateExtra("remark", e.target.value)} className={`${inputClass} h-auto py-2.5`} /></div>
                     </div><div className="mt-4 flex justify-end border-t border-slate-200 pt-4"><button type="button" disabled={busy || !selectedCar} onClick={handleSaveWarehouseInfo} className={`${buttonBase} bg-blue-700 text-white shadow-sm`}>{savingWarehouseInfo ? <LoaderCircle size={14} className="animate-spin" /> : <Save size={14} />}บันทึกข้อมูลคนขับ</button></div></section>
                   </div>
                 </section>

@@ -30,7 +30,7 @@ interface RequestItem {
   approved_trucks?: { old_license: string; new_truck_type: string; new_vendor_name: string; new_vendor_id: string }[];
   rejected_trucks?: { old_license: string; reason: string }[];
 }
-type StatusFilter = "all" | "fbp_pending" | "reject_by_fbp" | "approved";
+type StatusFilter = "all" | "fbp_pending" | "reject_by_fbp" | "progress";
 type SortKey = "request_date" | "running_doc" | "usage_date";
 type SortDirection = "asc" | "desc";
 interface DateSelection { startDate: Date; endDate: Date; key: "selection" }
@@ -47,12 +47,12 @@ const quantity = (value: unknown) => Number.isFinite(Number(value)) ? Math.max(N
 const number = (value: unknown) => value == null || value === "" ? "-" : Number.isFinite(Number(value)) ? Number(value).toLocaleString("en-US") : String(value);
 const INPUT = "h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 const CELL = "whitespace-nowrap px-3 py-3";
-const LABELS: Record<StatusFilter, string> = { all: "ทั้งหมด", fbp_pending: "รอทีม FBP ประเมินข้อมูล", reject_by_fbp: "ทีม FBP ไม่อนุมัติ", approved: "อนุมัติแล้ว" };
+const LABELS: Record<StatusFilter, string> = { all: "ทั้งหมด", fbp_pending: "รอทีม FBP อนุมัติ", reject_by_fbp: "ทีม FBP ไม่อนุมัติ", progress: "อนุมัติแล้ว" };
 const CARDS: { key: StatusFilter; icon: LucideIcon; active: string; inactive: string }[] = [
   { key: "all", icon: ClipboardList, active: "bg-slate-800 text-white ring-slate-700", inactive: "bg-white text-slate-800 ring-slate-200" },
   { key: "fbp_pending", icon: Clock, active: "bg-amber-500 text-white ring-amber-400", inactive: "bg-amber-50 text-amber-800 ring-amber-100" },
   { key: "reject_by_fbp", icon: CircleX, active: "bg-rose-600 text-white ring-rose-500", inactive: "bg-rose-50 text-rose-800 ring-rose-100" },
-  { key: "approved", icon: CircleCheck, active: "bg-emerald-600 text-white ring-emerald-500", inactive: "bg-emerald-50 text-emerald-800 ring-emerald-100" },
+  { key: "progress", icon: CircleCheck, active: "bg-emerald-600 text-white ring-emerald-500", inactive: "bg-emerald-50 text-emerald-800 ring-emerald-100" },
 ];
 const COLUMNS: { label: string; sort?: SortKey }[] = [
   { label: "ลำดับ" }, { label: "เลขที่เอกสาร", sort: "running_doc" },
@@ -62,27 +62,18 @@ const COLUMNS: { label: string; sort?: SortKey }[] = [
   { label: "สถานะ" }, { label: "รายละเอียด" },
 ];
 
-// Group approved, success and progress under the approved card.
 function normalizeStatus(value: unknown): string {
-  const status = text(value).toLowerCase();
-
-  if (["gm_checking", "partial_approved", "process"].includes(status)) {
-    return "fbp_pending";
-  }
-
-  return ["approved", "success", "progress"].includes(status)
-    ? "approved"
-    : status;
+  return text(value).toLowerCase();
 }
 function statusLabel(raw: string): string {
   const status = normalizeStatus(raw);
-  if (status === "fbp_pending" || status === "reject_by_fbp" || status === "approved") return LABELS[status];
+  if (status === "fbp_pending" || status === "reject_by_fbp" || status === "progress") return LABELS[status];
   return raw || "-";
 }
 function statusClass(status: string): string {
   if (status === "fbp_pending") return "bg-amber-50 text-amber-700 ring-amber-200";
   if (status === "reject_by_fbp") return "bg-rose-50 text-rose-700 ring-rose-200";
-  if (status === "approved") return "bg-emerald-50 text-emerald-700 ring-emerald-200";
+  if (status === "progress") return "bg-emerald-50 text-emerald-700 ring-emerald-200";
   return "bg-slate-100 text-slate-600 ring-slate-200";
 }
 function dateKey(date: Date): string {
@@ -363,7 +354,8 @@ export default function WaitingFleetPage() {
     const start = hasRequestDateRange ? dateKey(requestDateRange[0].startDate) : `${currentYear}-01-01`;
     const end = hasRequestDateRange ? dateKey(requestDateRange[0].endDate) : `${currentYear}-12-31`;
     return rows.filter(row => {
-      const { item } = row;
+      const { item, status } = row;
+      if (status !== "fbp_pending" && status !== "reject_by_fbp" && status !== "progress") return false;
       if (requestTypeFilter !== "all" && text(item.fleet_type) !== requestTypeFilter) return false;
       if (truckTypeFilter !== "all" && !text(item.fleet_truck_type).toLowerCase().includes(truckTypeFilter.trim().toLowerCase())) return false;
       if (dcTypeFilter !== "all" && code(item.dc_type) !== code(dcTypeFilter)) return false;
@@ -400,7 +392,7 @@ export default function WaitingFleetPage() {
       all: { qty: 0, items: 0 },
       fbp_pending: { qty: 0, items: 0 },
       reject_by_fbp: { qty: 0, items: 0 },
-      approved: { qty: 0, items: 0 },
+      progress: { qty: 0, items: 0 },
     };
 
     for (const row of summaryRows) {
@@ -408,15 +400,15 @@ export default function WaitingFleetPage() {
       if (
         status === "fbp_pending" ||
         status === "reject_by_fbp" ||
-        status === "approved"
+        status === "progress"
       ) {
         counts[status].items++;
         counts[status].qty += row.requestedQty;
       }
     }
 
-    counts.all.items = counts.fbp_pending.items + counts.reject_by_fbp.items + counts.approved.items;
-    counts.all.qty = counts.fbp_pending.qty + counts.reject_by_fbp.qty + counts.approved.qty;
+    counts.all.items = counts.fbp_pending.items + counts.reject_by_fbp.items + counts.progress.items;
+    counts.all.qty = counts.fbp_pending.qty + counts.reject_by_fbp.qty + counts.progress.qty;
 
     return counts;
   }, [summaryRows]);

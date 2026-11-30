@@ -1380,7 +1380,6 @@ export default function ExportRequestModal({
     ), [exportRows]);
     const startIndex = (currentPage - 1) * ROWS_PER_PAGE;
     const paginatedRows = previewRows.slice(startIndex, startIndex + ROWS_PER_PAGE);
-    const previewDocumentSpans = documentRowSpans(paginatedRows, (row) => row.document);
 
     useEffect(() => { setCurrentPage(1); }, [open, exportApiUrl]);
 
@@ -2064,7 +2063,6 @@ export default function ExportRequestModal({
     }
 
     const importTableRows = groupDocumentRows(importPreview.slice(0, 20), (row) => row.document);
-    const importDocumentSpans = documentRowSpans(importTableRows, (row) => row.document);
     const importChangeColumns = Array.from(new Set([
         "เลขเครื่อง",
         "เลข Chassis",
@@ -2272,15 +2270,9 @@ export default function ExportRequestModal({
                                                             </span>
                                                         </td>
 
-                                                        {importDocumentSpans[index] > 0 && (
-                                                            <td
-                                                                rowSpan={importDocumentSpans[index]}
-                                                                className="whitespace-nowrap border-b border-l border-blue-100 px-4 py-3 align-middle font-bold"
-                                                                style={{ backgroundColor: "#eff6ff", color: "#1e3a8a" }}
-                                                            >
-                                                                {row.document || "—"}
-                                                            </td>
-                                                        )}
+                                                        <td className="whitespace-nowrap border-b border-l border-slate-200 px-4 py-3 align-middle text-slate-700">
+                                                            {row.document || "—"}
+                                                        </td>
 
                                                         {importChangeColumns.flatMap((column) => {
                                                             const change = changesByColumn.get(column);
@@ -2432,31 +2424,53 @@ export default function ExportRequestModal({
                                                 <table className="w-max min-w-full table-fixed border-collapse text-left">
                                                     <thead className="sticky top-0 z-10 bg-blue-800 text-[11px] font-semibold text-white">
                                                         <tr>
-                                                            {previewColumns.map((column) => (
-                                                                <th key={column} className={`${exportMode === "update" && previewColumns.indexOf(column) >= editableStart ? "bg-emerald-700" : ""} border-r border-blue-700 px-3 py-2.5 align-middle leading-4 whitespace-normal break-words ${column === "ลำดับ" ? "w-[64px] min-w-[64px]" : "w-[170px] min-w-[170px] max-w-[220px]"}`}>
+                                                            {previewColumns.map((column, columnIndex) => (
+                                                                <th
+                                                                    key={column}
+                                                                    scope="col"
+                                                                    className={`border-r border-blue-700 px-3 py-2.5 align-middle leading-4 whitespace-normal break-words ${exportMode === "update" && columnIndex >= editableStart
+                                                                            ? "bg-emerald-700"
+                                                                            : ""
+                                                                        } ${column === "ลำดับ"
+                                                                            ? "w-[64px] min-w-[64px] text-center"
+                                                                            : "w-[170px] min-w-[170px] max-w-[220px]"
+                                                                        }`}
+                                                                >
                                                                     {column}
                                                                 </th>
                                                             ))}
                                                         </tr>
                                                     </thead>
+
                                                     <tbody>
                                                         {paginatedRows.map(({ item, sequence }, index) => {
-                                                            const row = toExportRow(item, sequence);
-                                                            const documentSpan = previewDocumentSpans[index];
+                                                            const row = toExportRow(item, sequence - 1);
+
                                                             return (
-                                                                <tr key={`${item.id ?? item.running_doc}-${item.vehicle_no ?? item.export_row_index ?? index}-${index}`}
-                                                                    className="border-b border-slate-100 text-xs even:bg-slate-50 hover:bg-blue-50">
-                                                                    {previewColumns.map((column) => column === "เลขที่เอกสาร" ? (
-                                                                        documentSpan > 0 && (
-                                                                            <td key={column} rowSpan={documentSpan} className="w-[170px] min-w-[170px] max-w-[220px] break-words border-r border-blue-200 bg-blue-50 px-3 py-2 align-middle text-sm font-bold text-blue-950">
-                                                                                {row["เลขที่เอกสาร"] || "—"}
-                                                                            </td>
-                                                                        )
-                                                                    ) : (
-                                                                        <td key={column} className={`${exportMode === "update" && previewColumns.indexOf(column) >= editableStart ? "bg-emerald-50/70" : ""} border-r border-slate-100 px-3 py-2 align-top leading-4 whitespace-normal break-words text-slate-700 ${column === "ลำดับ" ? "w-[64px] min-w-[64px] text-center" : "w-[170px] min-w-[170px] max-w-[220px]"}`}>
-                                                                            {row[column as keyof typeof row] ?? "-"}
-                                                                        </td>
-                                                                    ))}
+                                                                <tr
+                                                                    key={`${item.id ?? item.running_doc}-${item.vehicle_no ?? item.export_row_index ?? index}-${index}`}
+                                                                    className="border-b border-slate-100 text-xs even:bg-slate-50 hover:bg-blue-50"
+                                                                >
+                                                                    {previewColumns.map((column, columnIndex) => {
+    const value = row[column as keyof typeof row];
+
+    return (
+        <td
+            key={column}
+            className={`border-r border-slate-100 px-3 py-2 align-top text-xs font-normal leading-4 whitespace-normal break-words text-slate-700 ${
+                exportMode === "update" && columnIndex >= editableStart
+                    ? "bg-emerald-50/70"
+                    : ""
+            } ${
+                column === "ลำดับ"
+                    ? "w-[64px] min-w-[64px] text-center"
+                    : "w-[170px] min-w-[170px] max-w-[220px]"
+            }`}
+        >
+            {column === "เลขที่เอกสาร" ? (value || "—") : (value ?? "-")}
+        </td>
+    );
+})}
                                                                 </tr>
                                                             );
                                                         })}

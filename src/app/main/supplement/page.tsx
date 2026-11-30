@@ -1490,18 +1490,17 @@ export default function SupplementPage() {
               {excelResult.issues.map((issue, index) => <li key={index}>{issue}</li>)}
             </ul>}
           </section>}
-          {pagination.total_documents == null && <p className="border-b border-amber-100 bg-amber-50 px-4 py-2 text-[11px] leading-5 text-amber-800">API ปัจจุบันแบ่งหน้าตามรถ จึงรวมเอกสารเฉพาะรถที่อยู่ในหน้านี้ หากต้องการให้รถของเอกสารเดียวกันอยู่ด้วยกันครบทุกคัน ต้องปรับ API ให้แบ่งหน้าตามเลขเอกสาร</p>}
           {visibleRequests.some((vehicle) => vehicle.matches_filters === false) && <p className="border-b border-blue-100 bg-blue-50 px-4 py-2 text-[11px] leading-5 text-blue-700">แสดงรถครบทุกคันของเอกสารที่ตรงเงื่อนไข จึงอาจมีรถบางคันที่ไม่ตรงตัวกรองอยู่ในเอกสารเดียวกัน</p>}
           <div className="bg-blue-50 px-3 py-1.5 text-[11px] text-blue-500 sm:hidden">เลื่อนซ้าย–ขวาเพื่อดูข้อมูลทั้งหมด →</div>
-          <div className="fleet-table-scroll" style={{ maxHeight: "70vh", minHeight: 360, width: "100%", overflow: "auto" }}>
-            <table className="fleet-document-table border-separate border-spacing-0 text-left text-xs" style={{ tableLayout: "fixed", width: 2420, minWidth: 2420, borderSpacing: 0 }}>
-              <colgroup>{[60, 240, 90, 100, 210, 140, 230, 240, 300, 160, 140, 290, 220].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
+          <div className="fleet-table-scroll" style={{ maxHeight: "70vh", width: "100%", overflow: "auto" }}>
+            <table className="fleet-document-table border-separate border-spacing-0 text-left text-xs" style={{ tableLayout: "fixed", width: 2200, minWidth: 2200, borderSpacing: 0 }}>
+              <colgroup>{[60, 240, 90, 100, 210, 140, 230, 240, 300, 160, 220, 180].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
               <thead className="sticky top-0 z-20"><tr className="text-[11px] font-semibold text-white">
                 {["ลำดับ", "เลขที่เอกสาร", "DC Type", "DC", "ประเภทคำขอ", "ประเภทรถ", "Vendor (ผู้ให้บริการ)", "ข้อมูลรถคันใหม่", "วันที่ใช้งาน - วันที่สิ้นสุด", "ผู้ขอ", "สถานะ", "รายละเอียด"].map((column, index) => <th key={column} className={`whitespace-nowrap bg-blue-800 px-3 py-3 ${index === 0 ? "sticky left-0 z-30 text-center" : ""}`}>{index === 1 ? <button type="button" onClick={() => setDocumentSort((sort) => sort === "asc" ? "desc" : "asc")} className="inline-flex items-center gap-2" title="เรียงเลขเอกสารภายในหน้าปัจจุบัน">{column}{documentSort === "asc" ? <ArrowUp size={13} /> : documentSort === "desc" ? <ArrowDown size={13} /> : <ArrowUpDown size={13} />}</button> : column}</th>)}
               </tr></thead>
               <tbody>
-                {loading ? <tr><td colSpan={13} className="py-16 text-center text-slate-400"><RefreshCw size={24} className="mx-auto mb-3 animate-spin text-blue-500" />กำลังโหลดข้อมูล...</td></tr> : !groupedDocuments.length ? <tr><td colSpan={13} className="py-16 text-center text-slate-400"><Search size={28} className="mx-auto mb-3" />ไม่พบข้อมูลตามเงื่อนไขนี้</td></tr> : sortedDates.map((date) => <Fragment key={date}>
-                  <tr><td colSpan={13} className="border-b border-slate-100 bg-blue-50 px-4 py-2"><div className="flex items-center gap-2 text-[11px] font-semibold text-blue-600"><CalendarDays size={13} />วันที่ขอ: {formatThaiDate(date)}<span className="text-slate-400">· {groupedByRequestDate[date].length} เอกสาร / {groupedByRequestDate[date].reduce((sum, document) => sum + document.vehicles.length, 0)} คันในเอกสาร</span></div></td></tr>
+                {loading ? <tr><td colSpan={12} className="py-16 text-center text-slate-400"><RefreshCw size={24} className="mx-auto mb-3 animate-spin text-blue-500" />กำลังโหลดข้อมูล...</td></tr> : !groupedDocuments.length ? <tr><td colSpan={12} className="py-16 text-center text-slate-400"><Search size={28} className="mx-auto mb-3" />ไม่พบข้อมูลตามเงื่อนไขนี้</td></tr> : sortedDates.map((date) => <Fragment key={date}>
+                  <tr><td colSpan={12} className="border-b border-slate-100 bg-blue-50 px-4 py-2"><div className="flex items-center gap-2 text-[11px] font-semibold text-blue-600"><CalendarDays size={13} />วันที่ขอ: {formatThaiDate(date)}<span className="text-slate-400">· {groupedByRequestDate[date].length} เอกสาร / {groupedByRequestDate[date].reduce((sum, document) => sum + document.vehicles.length, 0)} คันในเอกสาร</span></div></td></tr>
                   {groupedByRequestDate[date].map((document) => {
                     const { vehicles } = document;
                     return <tr key={document.key} className="group bg-white hover:bg-blue-50/20 [&>td]:border-b [&>td]:border-slate-100 [&>td]:px-3 [&>td]:py-3 [&>td]:align-top">
@@ -1541,7 +1540,7 @@ export default function SupplementPage() {
         </div>
         <style jsx>{`
           .fleet-table-scroll { overscroll-behavior-x: contain; }
-          :global(table.fleet-document-table) { display: table !important; table-layout: fixed !important; width: 2420px !important; min-width: 2420px !important; max-width: none !important; }
+          :global(table.fleet-document-table) { display: table !important; table-layout: fixed !important; width: 2200px !important; min-width: 2200px !important; max-width: none !important; }
           :global(.fleet-document-table thead) { display: table-header-group !important; }
           :global(.fleet-document-table tbody) { display: table-row-group !important; }
           :global(.fleet-document-table tr) { display: table-row !important; }
