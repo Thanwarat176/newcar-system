@@ -1768,26 +1768,42 @@ export default function ExportRequestModal({
                 const fields: Record<string, string | null> = {};
                 const changes: ImportPreviewChange[] = [];
 
-                for (const [column, fieldName] of Object.entries(updateColumnFields)) {
+                for (const [columnIndex, column] of headers.entries()) {
+                    if (!(column in updateColumnFields)) continue;
+                
+                    const fieldName = updateColumnFields[column];
                     const excelValue = normalizeImportValue(record[column]);
                     const systemValue = normalizeImportValue(original[column as keyof typeof original]);
-
+                
                     const sameValue = fieldName === "remark"
                         ? excelValue.replace(/\s+/g, " ") === systemValue.replace(/\s+/g, " ")
                         : excelValue === systemValue;
-
+                
                     if (sameValue) continue;
-
+                
                     try {
-                        const newValue = /date/.test(fieldName)
-                            ? parseImportDate(record[column])
-                            : excelValue || null;
-
+                        let newValue: string | null = excelValue || null;
+                
+                        if (/date/.test(fieldName)) {
+                            const address = XLSX.utils.encode_cell({
+                                r: excelRowNumber - 1,
+                                c: sheetStart.c + columnIndex,
+                            });
+                            const cell = sheet[address];
+                
+                            const dateValue = cell?.t === "n" && typeof cell.v === "number"
+                                ? formatExcelDateSerial(cell.v, book.Workbook?.WBProps?.date1904 === true)
+                                : excelValue;
+                
+                            newValue = parseImportDate(dateValue);
+                            if (newValue === parseImportDate(systemValue)) continue;
+                        }
+                
                         fields[fieldName] = newValue;
                         changes.push({ column, oldValue: systemValue, newValue: newValue ?? "" });
                     } catch (error) {
                         const message = error instanceof Error ? error.message : "ข้อมูลไม่ถูกต้อง";
-                        throw new Error(`แถว ${rowIndex + 2} / ${column}: ${message}`);
+                        throw new Error(`แถว ${excelRowNumber} / ${column}: ${message}`);
                     }
                 }
 
@@ -2429,8 +2445,8 @@ export default function ExportRequestModal({
                                                                     key={column}
                                                                     scope="col"
                                                                     className={`border-r border-blue-700 px-3 py-2.5 align-middle leading-4 whitespace-normal break-words ${exportMode === "update" && columnIndex >= editableStart
-                                                                            ? "bg-emerald-700"
-                                                                            : ""
+                                                                        ? "bg-emerald-700"
+                                                                        : ""
                                                                         } ${column === "ลำดับ"
                                                                             ? "w-[64px] min-w-[64px] text-center"
                                                                             : "w-[170px] min-w-[170px] max-w-[220px]"
@@ -2452,25 +2468,23 @@ export default function ExportRequestModal({
                                                                     className="border-b border-slate-100 text-xs even:bg-slate-50 hover:bg-blue-50"
                                                                 >
                                                                     {previewColumns.map((column, columnIndex) => {
-    const value = row[column as keyof typeof row];
+                                                                        const value = row[column as keyof typeof row];
 
-    return (
-        <td
-            key={column}
-            className={`border-r border-slate-100 px-3 py-2 align-top text-xs font-normal leading-4 whitespace-normal break-words text-slate-700 ${
-                exportMode === "update" && columnIndex >= editableStart
-                    ? "bg-emerald-50/70"
-                    : ""
-            } ${
-                column === "ลำดับ"
-                    ? "w-[64px] min-w-[64px] text-center"
-                    : "w-[170px] min-w-[170px] max-w-[220px]"
-            }`}
-        >
-            {column === "เลขที่เอกสาร" ? (value || "—") : (value ?? "-")}
-        </td>
-    );
-})}
+                                                                        return (
+                                                                            <td
+                                                                                key={column}
+                                                                                className={`border-r border-slate-100 px-3 py-2 align-top text-xs font-normal leading-4 whitespace-normal break-words text-slate-700 ${exportMode === "update" && columnIndex >= editableStart
+                                                                                        ? "bg-emerald-50/70"
+                                                                                        : ""
+                                                                                    } ${column === "ลำดับ"
+                                                                                        ? "w-[64px] min-w-[64px] text-center"
+                                                                                        : "w-[170px] min-w-[170px] max-w-[220px]"
+                                                                                    }`}
+                                                                            >
+                                                                                {column === "เลขที่เอกสาร" ? (value || "—") : (value ?? "-")}
+                                                                            </td>
+                                                                        );
+                                                                    })}
                                                                 </tr>
                                                             );
                                                         })}
