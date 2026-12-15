@@ -54,6 +54,33 @@ function getApprovalStatus(status?: string): "progress" | "fbp_pending" {
   return normalizeStatus(status) === "gm_checking" ? "progress" : "fbp_pending";
 }
 
+async function resolveGmUpdateStatus(
+  decision: GmDecision,
+  requestId: number,
+): Promise<GmDecision> {
+  if (decision !== "fbp_pending") return decision;
+
+  const response = await fetch(GM_API_BASE + "/request_get.php?id=" + requestId, {
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new Error("โหลดประเภทกองรถของใบขอไม่สำเร็จ กรุณาลองใหม่");
+  }
+
+  const result = await response.json();
+  const request = result?.data;
+  if (
+    result?.status !== "success" ||
+    Number(request?.id) !== requestId ||
+    !request ||
+    !Object.prototype.hasOwnProperty.call(request, "master_fleet_type")
+  ) {
+    throw new Error("API รายละเอียดใบขอยังไม่ส่งประเภทกองรถจาก master_type");
+  }
+
+  return normalizeStatus(request.master_fleet_type) === "add" ? "progress" : decision;
+}
+
 function formatNumber(value?: number | string | null) {
   if (value === null || value === undefined || value === "") return "-";
   const numberValue = Number(value);
@@ -67,7 +94,7 @@ function getStatusText(status?: string) {
   if (value === "gm_pending") return "รอ GM อนุมัติคำขอจากคลัง";
   if (value === "gm_checking") return "รอ GM อนุมัติคำขอจากส่วนกลาง";
   if (value === "reject_by_gm") return "GM ไม่อนุมัติ";
-  if (value === "fbp_pending" || value === "progress") return "GM อนุมัติแล้ว";
+  if (value === "fbp_pending" || value === "progress" || value === "add") return "GM อนุมัติแล้ว";
   if (canGmDecide(status)) return "รออนุมัติ";
   if (
     [
@@ -175,7 +202,7 @@ function DecisionPopup({
       ref={dialogRef}
       aria-label={label}
       aria-busy={busy}
-      className="m-auto max-h-[90vh] w-[calc(100%_-_2rem)] max-w-md overflow-y-auto rounded-2xl border-0 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-slate-950/40 backdrop:backdrop-blur-sm"
+      className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%_-_2rem)] max-w-md overflow-y-auto rounded-2xl border-0 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-slate-950/40 backdrop:backdrop-blur-sm"
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -322,21 +349,23 @@ export default function GMModalDetail({
 
     const isApproval = status !== "reject_by_gm";
     const quantity = isApproval ? approvedQtyNumber : 0;
-    const payload = {
-      id,
-      status,
-      approved_by: getCurrentUserText(),
-      approve_qty_gm: quantity,
-      reject_reason: isApproval ? "" : remark.trim(),
-      status_details: remark.trim() || decisionDescription(status),
-      ...(normalizeStatus(data.status) === "gm_checking"
-        ? { license_replace: data.license_replace }
-        : {}),
-    };
-
     busyRef.current = true;
     setSaving(true);
     try {
+      const nextStatus = await resolveGmUpdateStatus(status, id);
+      const isAddApproval = status === "fbp_pending" && nextStatus === "progress";
+      const payload = {
+        id,
+        status: nextStatus,
+        approved_by: getCurrentUserText(),
+        approve_qty_gm: quantity,
+        reject_reason: isApproval ? "" : remark.trim(),
+        status_details: remark.trim() ||
+          (isAddApproval ? "GM อนุมัติคำขอเพิ่มรถ" : decisionDescription(nextStatus)),
+        ...(normalizeStatus(data.status) === "gm_checking"
+          ? { license_replace: data.license_replace }
+          : {}),
+      };
       const response = await fetch(getGmUpdateUrl(data.status), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -346,6 +375,7 @@ export default function GMModalDetail({
       let result: {
         status?: string;
         success?: boolean;
+        data?: { status?: string };
         message?: string;
       } | null = null;
       try {
@@ -366,14 +396,21 @@ export default function GMModalDetail({
         );
       }
 
-      setSavedStatus(status);
+      const returnedStatus = result?.data?.status;
+      const savedDecision =
+        isApproval && (returnedStatus === "progress" || returnedStatus === "fbp_pending")
+          ? returnedStatus
+          : nextStatus;
+      setSavedStatus(savedDecision);
       setSavedQty(quantity);
       setMessage({
         type: "success",
         text:
-          status === "progress"
-            ? "อนุมัติคำขอจากส่วนกลางเรียบร้อยแล้ว"
-            : status === "fbp_pending"
+          savedDecision === "progress"
+            ? status === "fbp_pending"
+              ? "อนุมัติคำขอเพิ่มรถเรียบร้อยแล้ว"
+              : "อนุมัติคำขอจากส่วนกลางเรียบร้อยแล้ว"
+            : savedDecision === "fbp_pending"
               ? "อนุมัติคำขอและส่งต่อให้ FBP เรียบร้อยแล้ว"
               : "ไม่อนุมัติคำขอเรียบร้อยแล้ว",
       });
@@ -409,13 +446,12 @@ export default function GMModalDetail({
       requestedQty +
       " คัน อนุมัติ " +
       approvedQtyNumber +
-      " คัน" +
-      (confirmDecision === "fbp_pending" ? " และส่งต่อให้ทีม FBP" : "")
+      " คัน"
     : "เมื่อยืนยันแล้ว รายการจะถูกบันทึกว่าไม่อนุมัติ";
 
   return (
     <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/40 p-2 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/40 backdrop-blur-sm sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="รายละเอียดคำขอรถ"
@@ -423,10 +459,10 @@ export default function GMModalDetail({
         if (event.target === event.currentTarget && !saving) onClose?.();
       }}
     >
-      <div className="relative flex h-[94vh] w-full max-w-[1280px] flex-col overflow-hidden rounded-3xl border border-white/70 bg-slate-100 shadow-[0_24px_80px_rgba(15,23,42,0.24)]">
+      <div className="relative flex h-full max-h-[100dvh] w-full min-w-0 max-w-[1280px] flex-col overflow-hidden bg-slate-100 sm:h-[calc(100dvh-2rem)] sm:rounded-3xl sm:border sm:border-white/70 shadow-[0_24px_80px_rgba(15,23,42,0.24)]">
         <header className="relative shrink-0 overflow-hidden border-b border-slate-200/70 bg-white">
           <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-500 via-indigo-400 to-sky-400" />
-          <div className="flex items-start justify-between gap-4 px-4 pb-4 pt-5 sm:px-6">
+          <div className="flex items-start justify-between gap-2 px-3 pb-3 pt-4 sm:gap-4 sm:px-6 sm:pb-4 sm:pt-5">
             <div className="flex min-w-0 items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-500 text-sm font-semibold text-white">
                 GM
@@ -439,7 +475,7 @@ export default function GMModalDetail({
                   ตรวจสอบรายละเอียดคำขอและเลือกผลการพิจารณา
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-slate-200/60">
+                  <span className="max-w-full [overflow-wrap:anywhere] rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-slate-200/60">
                     เลขที่เอกสาร: {data.running_doc || "-"}
                   </span>
                   <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 ring-1 ring-blue-100">
@@ -460,17 +496,17 @@ export default function GMModalDetail({
           </div>
         </header>
 
-        <div className="grid min-h-0 flex-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_380px] lg:overflow-hidden">
-          <div className="min-h-0 bg-slate-50 p-2 sm:p-4 lg:overflow-y-auto">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(320px,380px)] xl:overflow-hidden">
+          <div className="min-h-0 min-w-0 overflow-x-auto bg-slate-50 p-2 sm:p-4 xl:overflow-y-auto">
             <CheckDC
               data={data}
               allRequests={allRequests}
               issuePeriods={issuePeriods}
             />
           </div>
-          <aside className="min-h-0 space-y-5 border-t border-slate-200/70 bg-white p-3 sm:p-5 lg:overflow-y-auto lg:border-l lg:border-t-0">
+          <aside className="min-h-0 min-w-0 space-y-4 border-t border-slate-200/70 bg-white p-3 sm:space-y-5 sm:p-5 xl:overflow-y-auto xl:border-l xl:border-t-0">
             <section className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white shadow-sm">
-              <div className="flex items-center justify-between gap-3 bg-gradient-to-br from-slate-700 via-slate-800 to-blue-900 px-5 py-4 text-white">
+              <div className="flex items-center justify-between gap-3 bg-gradient-to-br from-slate-700 via-slate-800 to-blue-900 px-3 py-3 sm:px-5 sm:py-4 text-white">
                 <div>
                   <h2 className="text-sm font-semibold">สรุปข้อมูลคำขอ</h2>
                   <p className="mt-0.5 text-xs font-medium text-white/65">
@@ -481,16 +517,16 @@ export default function GMModalDetail({
                   REQUEST
                 </span>
               </div>
-              <div className="divide-y divide-slate-100/80 px-5">
+              <div className="divide-y divide-slate-100/80 px-3 sm:px-5">
                 {summaryRows.map(([label, value]) => (
                   <div
                     key={label}
-                    className="flex items-start justify-between gap-4 py-3.5 text-sm"
+                    className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-start gap-2 py-3 text-sm sm:gap-3"
                   >
-                    <span className="shrink-0 font-semibold text-slate-500">
+                    <span className="min-w-0 [overflow-wrap:anywhere] font-semibold text-slate-500">
                       {label}
                     </span>
-                    <span className="min-w-0 break-words text-right font-semibold text-slate-800">
+                    <span className="min-w-0 [overflow-wrap:anywhere] text-right font-semibold text-slate-800">
                       {value}
                     </span>
                   </div>
@@ -500,7 +536,7 @@ export default function GMModalDetail({
 
             {canMakeDecision ? (
               <section className="overflow-hidden rounded-2xl border border-blue-100 bg-white shadow-sm">
-                <div className="border-b border-blue-100 bg-blue-50 px-5 py-4">
+                <div className="border-b border-blue-100 bg-blue-50 px-3 py-3 sm:px-5 sm:py-4">
                   <h2 className="text-sm font-semibold text-blue-900">
                     ผลการพิจารณา
                   </h2>
@@ -508,9 +544,9 @@ export default function GMModalDetail({
                     เลือกอนุมัติหรือไม่อนุมัติคำขอนี้
                   </p>
                 </div>
-                <div className="space-y-5 p-5">
+                <div className="space-y-4 p-3 sm:space-y-5 sm:p-5">
                   <label className="block">
-                    <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                    <span className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-medium text-slate-600">
                       <span>จำนวนรถที่อนุมัติ</span>
                       <span>ขอทั้งหมด {formatNumber(data.qty)} คัน</span>
                     </span>
@@ -540,7 +576,7 @@ export default function GMModalDetail({
                     </span>
                   </label>
                   <label className="block">
-                    <span className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                    <span className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-medium text-slate-600">
                       <span>หมายเหตุ</span>
                       <span>ไม่บังคับสำหรับการอนุมัติ</span>
                     </span>
@@ -564,7 +600,7 @@ export default function GMModalDetail({
                       type="button"
                       disabled={saving}
                       onClick={() => requestConfirmation(approvalStatus)}
-                      className="flex min-h-14 w-full items-center justify-between gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 text-left text-white hover:shadow-md disabled:opacity-50"
+                      className="flex min-h-14 w-full items-center justify-between gap-2 rounded-xl py-2 bg-gradient-to-r from-blue-600 to-indigo-600 px-4 text-left text-white hover:shadow-md disabled:opacity-50"
                     >
                       <span>
                         <span className="block text-sm font-semibold">
@@ -573,7 +609,7 @@ export default function GMModalDetail({
                         <span className="mt-0.5 block text-xs font-medium text-white/80">
                           {approvalStatus === "progress"
                             ? "อนุมัติให้คำขอส่วนกลางดำเนินการต่อ"
-                            : "ส่งรายการต่อให้ทีม FBP พิจารณา"}
+                            : "ดำเนินการตามประเภทคำขอ"}
                         </span>
                       </span>
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/15">
@@ -584,7 +620,7 @@ export default function GMModalDetail({
                       type="button"
                       disabled={saving}
                       onClick={() => requestConfirmation("reject_by_gm")}
-                      className="flex min-h-14 w-full items-center justify-between gap-2 rounded-xl border border-rose-100 bg-white px-4 text-left text-rose-700 hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
+                      className="flex min-h-14 w-full items-center justify-between gap-2 rounded-xl py-2 border border-rose-100 bg-white px-4 text-left text-rose-700 hover:border-rose-300 hover:bg-rose-50 disabled:opacity-50"
                     >
                       <span>
                         <span className="block text-sm font-semibold">
@@ -648,7 +684,7 @@ export default function GMModalDetail({
           busy={saving}
           onDismiss={dismissMessage}
         >
-          <div className="p-6 text-center">
+          <div className="p-4 text-center sm:p-6">
             <div
               className={
                 "mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full text-2xl " +

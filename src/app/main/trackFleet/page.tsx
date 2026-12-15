@@ -73,6 +73,8 @@ interface RequestItem {
   qty: number; usage_date: string; usage_end_date?: string | null; workload: number; truckturn: number;
   status: string; request_by: string; remark: string;
   success_qty?: number | string | null; details?: RequestDetailItem[];
+  fleet_type_id?: string | number | null;
+  latest_process_id?: string | number | null;
   latest_process_name?: string | null;
   latest_process_str_date?: string | null;
   latest_process_end_date?: string | null;
@@ -588,13 +590,52 @@ const getDocumentGroupInfo = (
 };
 const vehicleKey = (vehicle: RequestItem, index: number) =>
   `${vehicle.request_id ?? ""}-${vehicle.incoming_truck_id ?? vehicle.id ?? vehicleCode(vehicle, index)}-${index}`;
+// Historical master_flow counts, used only when the API has no usable total.
+const masterCounts: Record<string, number> = {
+  "1": 8,
+  "รถเสริมชั่วคราว (รถที่ไม่ใช่ฟลีทหลัก)": 8,
+  "3": 10,
+  "รถใหม่ทดแทนรถลาออก และรถตัดออกจากระบบ": 10,
+  "4": 10,
+  "รถใหม่ทดแทนรถอายุ 7 ปี": 10,
+  "5": 10,
+  "รถใหม่ทดแทนรถเสียซ่อม": 10,
+  "6": 10,
+  "รถใหม่รองรับ wl": 10,
+  "7": 5,
+  "ขากระจาย": 5,
+  "8": 5,
+  "ขา crossdock": 5,
+  "9": 5,
+  "จอด stand by ที่คลัง": 5,
+  "10": 5,
+  "จอด stand by ที่ร้าน": 5,
+  "11": 5,
+  "ขารับจากร้าน ไปกระจายอีกร้าน": 5
+};
+const stepCount = (item: RequestItem) => {
+  const raw = Number(item.total_steps);
+  const count = raw > 2 ? raw : masterCounts[textValue(item.fleet_type_id)] ?? masterCounts[textValue(item.fleet_type).toLowerCase()];
+  return count > 2 ? count - 2 : null;
+};
+const missingProcess = "ยังไม่พบข้อมูลขั้นตอน";
+const processName = (item: RequestItem) =>
+  [item.latest_process_name, item.current_process].map(textValue)
+    .find(name => name && name !== missingProcess) || "";
+const cancelledProcess = (name: string) =>
+  name === "ยกเลิกหนังสือ" || name === "หนังสือหมดอายุ";
 const getProcessStatus = (item: RequestItem) => {
-  const step = Number(item.current_step ?? item.latest_process_level ?? 0);
-  const process = textValue(item.current_process) || textValue(item.latest_process_name);
-  if (step === 9) return process || "ยกเลิกหนังสือ";
-if (step === 10) return process || "หนังสือหมดอายุ";
-if (step === 0) return "ยังไม่พบข้อมูลขั้นตอน";
-  return `${step}/${item.total_steps || 8} : ${process || "ยังไม่พบข้อมูลขั้นตอน"}`;
+  const name = processName(item);
+  const level = Number(item.latest_process_level);
+  const current = Number(item.current_step);
+  const step = current > 0 ? current : level > 0 ? level : 0;
+  if (cancelledProcess(name)) return name;
+  if (!name && (step === 9 || step === 10)) return step === 9 ? "ยกเลิกหนังสือ" : "หนังสือหมดอายุ";
+  const total = stepCount(item);
+  const label = name || (step ? "ไม่พบชื่อขั้นตอน" : missingProcess);
+  if (!step && name) return name;
+  if (total !== null && step <= total) return `${step}/${total} : ${label}`;
+  return `${step}/– : ${label}`;
 };
 const vehicleInfo = (item: RequestItem) => item.vehicle_info || item.warehouse_info;
 const uniqueValues = (vehicles: RequestItem[], getValue: (item: RequestItem) => unknown) =>
@@ -978,8 +1019,11 @@ function TrackFleetContent() {
     return numbers;
   }, [sortedDates, groupedByRequestDate, currentPage, pageSize, pagination.total_documents]);
   const visibleProcessOptions = useMemo(() => filterOptions.process_options.filter((option) => {
-    const step = Number(option.value.split("|")[0]);
-    return statusFilter === "all" || (statusFilter === "success" ? step === 8 : statusFilter === "cancel" ? step === 9 || step === 10 : step >= 0 && step < 8);
+    const [raw, ...parts] = option.value.split("|");
+    const name = parts.join("|").trim();
+    const cancelled = name ? cancelledProcess(name) : [9,10].includes(Number(raw));
+    const done = name ? name === "ส่งมอบคลังแล้ว" : Number(raw) === 8;
+    return statusFilter === "all" || (statusFilter === "success" ? done : statusFilter === "cancel" ? cancelled : !done && !cancelled);
   }), [filterOptions.process_options, statusFilter]);
   const pageTitle = `รายการติดตามกอง${fleetGroupLabel}${dcFilter !== "all" ? ` ของ ${dcFilter}` : activeWarehouse && !isCenterUser ? ` ของ ${activeWarehouse}` : ""}`;
   const rangeLabel = hasRequestDateRange ? `${formatThaiDate(dateKey(requestDateRange[0].startDate))} - ${formatThaiDate(dateKey(requestDateRange[0].endDate))}` : "ทุกวันที่ขอ";
@@ -1570,42 +1614,34 @@ function TrackFleetContent() {
                       <td><VehicleBlocks vehicles={vehicles} groupBy={(v) => [normalizeDateKey(v.usage_date), v.usage_end_date?.trim() ? normalizeDateKey(v.usage_end_date) : "", normalizeStatus(v.status) === "cancel"]}>{(v) => { const remaining = remainingUsage(v.usage_date); return <><p className="whitespace-nowrap font-semibold">{formatThaiDate(v.usage_date)}{v.usage_end_date?.trim() ? ` - ${formatThaiDate(v.usage_end_date)}` : ""}</p>{normalizeStatus(v.status) !== "cancel" && <p className={`mt-1 whitespace-nowrap text-[11px] ${remaining.className}`}>{remaining.label}</p>}</>; }}</VehicleBlocks></td>
                       <td><DocumentValues vehicles={vehicles} getValue={(v) => v.request_by} /></td>
                       <td>
-  {(() => {
-    const reference = assessmentReference(vehicles);
-
-    if (!reference) {
-      return <span className="text-amber-600">ไม่พบข้อมูลรถอ้างอิง</span>;
-    }
-
-    const step = Number(reference.latest_process_level);
-    const isRejected = step === 9 || step === 10;
-
-    return (
-      <div className="rounded-xl border border-blue-100 bg-blue-50 p-3">
-        <p
-          className={`text-[11px] font-semibold leading-5 ${
-            isRejected ? "text-red-700" : "text-blue-700"
-          }`}
-        >
-          {getProcessStatus(reference)}
-        </p>
-
-        <div className="mt-2 space-y-1 border-t border-blue-100 pt-2 text-[11px] text-slate-600">
-          <p>
-            วันที่เริ่ม: {reference.latest_process_str_date
-              ? formatThaiDate(reference.latest_process_str_date)
-              : "-"}
-          </p>
-          <p>
-            วันที่สิ้นสุด: {reference.latest_process_end_date
-              ? formatThaiDate(reference.latest_process_end_date)
-              : "-"}
-          </p>
-        </div>
-      </div>
-    );
-  })()}
-</td>
+                        <div className="divide-y divide-slate-200">
+                          {vehicles.map((vehicle, index) => {
+                            const label = getProcessStatus(vehicle);
+                            const start = vehicle.latest_process_str_date;
+                            const end = vehicle.latest_process_end_date;
+                            const color = cancelledProcess(label) ? "text-red-700"
+                              : label.includes(missingProcess) ? "text-slate-500" : "text-blue-700";
+                            return (
+                              <div key={vehicleKey(vehicle,index)} className="py-2 first:pt-0 last:pb-0">
+                                <p className="break-all text-[11px] text-slate-600">{vehicleCode(vehicle,index)}</p>
+                                <p className={`font-semibold leading-5 ${color}`}>{label}</p>
+                                {label.includes(missingProcess) && (
+                                  <details className="mt-1 text-[11px] text-slate-500">
+                                    <summary className="cursor-pointer">ตรวจข้อมูลขั้นตอน</summary>
+                                    <p>คำขอ {vehicle.request_id} · รถ {vehicle.incoming_truck_id}</p>
+                                    <p>ประเภท {vehicle.fleet_type_id ?? "–"} · total_steps {vehicle.total_steps ?? "–"}</p>
+                                    <p>process_id {vehicle.latest_process_id ?? "–"} · level {vehicle.latest_process_level ?? "–"}</p>
+                                    <p>current_step {vehicle.current_step ?? "–"}</p>
+                                  </details>
+                                )}
+                                {(start || end) && <p className="text-[11px] text-slate-500">
+                                  {start ? formatThaiDate(start) : "-"} – {end ? formatThaiDate(end) : "ยังไม่ระบุ"}
+                                </p>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </td>
                       <td><button type="button" onClick={() => handleOpenDocument(document)} className="inline-flex h-9 min-w-[110px] items-center justify-center rounded-xl bg-blue-700 px-3 text-[11px] font-semibold text-white hover:bg-blue-800">ประเมิน</button></td>
                     </tr>;
                   })}

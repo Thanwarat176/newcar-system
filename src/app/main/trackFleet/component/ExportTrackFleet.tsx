@@ -1923,7 +1923,8 @@ export default function ExportRequestModal({
     };
 
     // Export Excel
-    const exceedsExportLimit = exportRows.length > MAX_EXPORT_ROWS;
+    const exceedsExportLimit =
+    exportMode === "update" && exportRows.length > MAX_EXPORT_ROWS;
 
     const handleExport = () => {
         if (loadingTrackRows || loadingFbp || loadError || exportRows.length === 0 || exceedsExportLimit) {

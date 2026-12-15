@@ -661,6 +661,8 @@ export default function CenterVehicleRequestModal({
         [masterTypes, formData.fleet_type, requestSource]
     );
 
+    const fleetTypeId = Number(selectedMasterType?.id);
+
     const waitingDays = useMemo(() => {
         const value = selectedMasterType?.waiting_days;
 
@@ -2329,6 +2331,11 @@ export default function CenterVehicleRequestModal({
             return false;
         }
 
+        if (!Number.isInteger(fleetTypeId) || fleetTypeId < 1 || fleetTypeId > 2147483647) {
+            setError("ไม่พบรหัสประเภทคำขอที่ถูกต้อง กรุณาตรวจสอบข้อมูลประเภทคำขอ");
+            return false;
+        }
+
         if (!selectedProvider) {
             setError(
                 "กรุณาเลือกผู้ให้บริการสำหรับคำขอจากส่วนกลาง"
@@ -2578,6 +2585,7 @@ export default function CenterVehicleRequestModal({
                 dc_code: dcCode,
                 dc_type: dcType,
                 fleet_type: formData.fleet_type,
+                fleet_type_id: fleetTypeId,
                 fleet_truck_type:
                     formData.fleet_truck_type,
 

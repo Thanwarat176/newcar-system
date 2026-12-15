@@ -13,7 +13,6 @@ import {
   CircleCheck, CircleX, ClipboardList, Download, Eraser, Filter,
   RefreshCw, Search, SlidersHorizontal, Truck, Upload, Warehouse, X,
 } from "lucide-react";
-import FlowAssessmentModal from "../trackFleet/component/FlowAssessmentModal";
 import ExportTrackFleet from "../trackFleet/component/ExportTrackFleet";
 import FlowSupplementModal from "./component/FlowSupplementModal";
 
@@ -22,8 +21,7 @@ import FlowSupplementModal from "./component/FlowSupplementModal";
  * ใช้ component และ dependencies เดิมของโปรเจกต์
  * ใช้ group_mode=document กับ PHP ในชุดนี้: แบ่งหน้าตามเอกสารและส่งรถครบ
  * รองรับ API รายคันเดิมโดยรวมเฉพาะข้อมูลในหน้า
- * รวมทะเบียนเก่าทุกคัน เลือกรถอ้างอิงที่มีจริง และแสดงแบบประเมินชุดเดียว
- * ใช้ร่วมกับ component/FlowAssessmentModal.tsx ที่แนบในชุดนี้
+ * แสดงรถตามเอกสารและเปิด FlowSupplementModal ตาม unit_code ของรถแต่ละคัน
  */
 const EMPTY_REQUEST_DATE_RANGE = [{ key: "selection" }];
 
@@ -47,6 +45,8 @@ interface UserInfo {
   warehouse?: string; WAREHOUSE?: string; team?: string; TEAM?: string;
 }
 interface VehicleWarehouseInfo {
+  driver_name?: string | null;
+  driver_phone?: string | null;
   supplier_alloc?: string | null;
   id?: string | number;
   vehicle_no?: string | number | null;
@@ -65,8 +65,11 @@ interface RequestDetailItem {
   warehouse_info?: VehicleWarehouseInfo | null;
 }
 interface RequestItem {
+  driver_name?: string | null;
+  driver_phone?: string | null;
   supplier_alloc?: string | null;
   id: string | number | null; running_doc: string; dc_type: string;
+  parent_document?: { running_doc?: string };
   dc_code: string; date: string; request_date?: string;
   request_id?: number | string | null;
   fleet_type: string; fleet_truck_type: string; license_replace: string[] | string;
@@ -551,9 +554,14 @@ function getRequestDateOptions(dates: Iterable<string>): RequestDateOptions {
 
 function getFleetVehicles(data: unknown): RequestItem[] {
   if (!Array.isArray(data)) return [];
-  return data.flatMap((item: RequestItem | { vehicles: RequestItem[] }) =>
-    "vehicles" in item && Array.isArray(item.vehicles) ? item.vehicles : [item as RequestItem],
-  );
+  return data.flatMap((item: RequestItem | { running_doc?: string; vehicles: RequestItem[] }) => {
+    if (!("vehicles" in item)) return [item];
+    if (!Array.isArray(item.vehicles)) return [];
+    return item.vehicles.map((vehicle) => ({
+      ...vehicle,
+      parent_document: { running_doc: item.running_doc },
+    }));
+  });
 }
 
 const formatThaiDate = (value?: string) => {
@@ -582,7 +590,7 @@ const getDocumentGroupInfo = (
   vehicle: RequestItem,
   index: number,
 ): { key: string; displayDocument: string } => {
-  const runningDoc = textValue(vehicle.running_doc);
+  const runningDoc = textValue(vehicle.parent_document?.running_doc) || textValue(vehicle.running_doc);
 
   if (runningDoc) {
     const documentNo = runningDoc.replace(/-N\d+$/i, "");
@@ -604,87 +612,100 @@ const getDocumentGroupInfo = (
 };
 const vehicleKey = (vehicle: RequestItem, index: number) =>
   `${vehicle.request_id ?? ""}-${vehicle.incoming_truck_id ?? vehicle.id ?? vehicleCode(vehicle, index)}-${index}`;
+const isCancelledProcess = (name: string) =>
+  name === "ยกเลิกหนังสือ" || name === "หนังสือหมดอายุ";
+function deliverySummary(vehicles: RequestItem[]) {
+  let delivered = 0;
+  let cancelled = 0;
+  for (const vehicle of vehicles) {
+    const name = textValue(vehicle.current_process) || textValue(vehicle.latest_process_name);
+    if (normalizeStatus(vehicle.status) === "cancel" || isCancelledProcess(name)) cancelled++;
+    else if (name === "ส่งมอบคลังแล้ว") delivered++;
+  }
+  const total = vehicles.length - cancelled;
+  const remaining = total - delivered;
+  const percent = total ? Math.floor(delivered * 100 / total) : 0;
+  return { total, delivered, cancelled, remaining, percent };
+}
+
+function DocumentProgress({ vehicles }: { vehicles: RequestItem[] }) {
+  const { total, delivered, cancelled, remaining, percent } = deliverySummary(vehicles);
+  if (!total) return <span className="text-xs font-medium text-slate-500">
+    {cancelled ? `ยกเลิกหรือหมดอายุทั้งหมด ${cancelled} คัน` : "ยังไม่มีข้อมูลรถ"}
+  </span>;
+  return (
+    <div className="space-y-1.5 text-[11px] leading-4 tabular-nums">
+      <div className="flex items-center justify-between gap-1">
+        <span className="font-semibold text-slate-700">ส่งมอบแล้ว {delivered}/{total} คัน</span>
+        <strong className={remaining ? "text-sm text-blue-700" : "text-sm text-emerald-700"}>{percent}%</strong>
+      </div>
+      <div role="progressbar" aria-label="ความคืบหน้าการส่งมอบรถ" aria-valuemin={0}
+        aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`ส่งมอบแล้ว ${delivered} จาก ${total} คัน`}
+        className="h-2.5 overflow-hidden rounded-full bg-slate-200">
+        <div className={`h-full rounded-full transition-[width] motion-reduce:transition-none ${remaining ? "bg-blue-600" : "bg-emerald-500"}`}
+          style={{ width: `${percent}%` }} />
+      </div>
+      {remaining ? (
+        <div className="flex justify-between gap-1 font-medium text-slate-600">
+          <span>เหลืออีก {remaining} คัน</span><span>อีก {100 - percent}%</span>
+        </div>
+      ) : <div className="font-semibold text-emerald-700">ส่งมอบครบแล้ว</div>}
+      {cancelled > 0 && <p className="text-slate-500">ไม่นับรถยกเลิกหรือหมดอายุ {cancelled} คัน</p>}
+    </div>
+  );
+}
+
 const getProcessStatus = (item: RequestItem) => {
+  const total = Math.max(0, Number(item.total_steps ?? 0) - 2);
   const step = Number(item.current_step ?? item.latest_process_level ?? 0);
-  const process = textValue(item.current_process || item.latest_process_name) || "ยังไม่พบข้อมูลขั้นตอน";
-  return normalizeStatus(item.status) === "cancel" ? process : `${step}/${item.total_steps || 8} : ${process}`;
+  const name = textValue(item.current_process || item.latest_process_name) || "ยังไม่พบข้อมูลขั้นตอน";
+  if (!total || normalizeStatus(item.status) === "cancel" || isCancelledProcess(name)) return name;
+  return `${step}/${total} : ${name}`;
 };
 const vehicleInfo = (item: RequestItem) => item.vehicle_info || item.warehouse_info;
-const uniqueValues = (vehicles: RequestItem[], getValue: (item: RequestItem) => unknown) =>
-  Array.from(new Set(vehicles.map((item) => textValue(getValue(item))).filter(Boolean)));
-function DocumentValues({ vehicles, getValue }: { vehicles: RequestItem[]; getValue: (item: RequestItem) => unknown }) {
-  const values = uniqueValues(vehicles, getValue);
-  return values.length ? <div className="space-y-1">{values.map((value) => <p key={value} className="font-semibold text-slate-700">{value}</p>)}</div> : <span className="text-slate-400">-</span>;
-}
-// รวมเฉพาะค่าที่แสดงในคอลัมน์เดียวกัน ไม่ลบรถออกจากเอกสาร
-function groupVehicleValues(
-  vehicles: RequestItem[],
-  groupBy?: (vehicle: RequestItem) => unknown,
-) {
-  const groups = new Map<string, { vehicle: RequestItem; index: number; codes: string[] }>();
-  vehicles.forEach((vehicle, index) => {
-    const key = groupBy ? JSON.stringify(groupBy(vehicle)) ?? "null" : `vehicle-${index}`;
-    const code = vehicleCode(vehicle, index);
-    const group = groups.get(key);
-    if (group) group.codes.push(code);
-    else groups.set(key, { vehicle, index, codes: [code] });
-  });
-  return Array.from(groups.values());
-}
-const oldLicenses = (vehicle: RequestItem): string[] => {
-  const licenses = vehicle.replaced_old_licenses?.length
-    ? vehicle.replaced_old_licenses
-    : Array.isArray(vehicle.license_replace)
-      ? vehicle.license_replace
-      : vehicle.license_replace ? [vehicle.license_replace] : [];
-  return Array.from(new Set(licenses.map(textValue).filter(Boolean))).sort();
-};
 const displayVehicleFields = (vehicle: RequestItem) => {
   const info = vehicleInfo(vehicle);
   return [
-    ["ยี่ห้อ", textValue(info?.car_brand || vehicle.car_brand)],
-    ["จัดสรรผู้ผลิต", textValue(info?.supplier_alloc || vehicle.supplier_alloc)],
-    ["รุ่นรถ", textValue(info?.car_model || vehicle.car_model)],
-    ["เลขเครื่อง", textValue(info?.car_engine || vehicle.car_engine)],
-    ["เลขตัวถัง", textValue(info?.car_chassis || vehicle.car_chassis)],
-    ["ทะเบียน", textValue(info?.car_license || vehicle.car_license)],
+    ["ชื่อคนขับ", textValue(info?.driver_name) || textValue(vehicle.driver_name)],
+    ["ทะเบียนรถ", textValue(info?.car_license) || textValue(vehicle.car_license) || textValue(vehicle.vehicle_license)],
+    ["เบอร์โทร", textValue(info?.driver_phone) || textValue(vehicle.driver_phone)],
   ];
 };
-const documentLicenses = (vehicles: RequestItem[]) => Array.from(new Set(
-  vehicles.flatMap(oldLicenses).map((license) => license.replace(/\s+-\s+/g, ", ")),
-));
-// ไม่บังคับว่าทุกเอกสารต้องใช้รหัส -N01
-const assessmentReference = (vehicles: RequestItem[]) => {
-  const named = vehicles.find((vehicle) => /-N01$/i.test(textValue(vehicle.unit_code || vehicle.running_doc_vehicle_no)));
-  if (named) return named;
-  const first = vehicles.find((vehicle) => textValue(vehicle.warehouse_vehicle_no) === "1" || textValue(vehicle.vehicle_no) === "1");
-  if (first) return first;
-  const collator = new Intl.Collator("th", { numeric: true, sensitivity: "base" });
-  return [...vehicles].sort((a, b) => {
-    const ordinalA = Number(a.warehouse_vehicle_no ?? a.vehicle_info?.vehicle_no ?? a.vehicle_no);
-    const ordinalB = Number(b.warehouse_vehicle_no ?? b.vehicle_info?.vehicle_no ?? b.vehicle_no);
-    const rankA = Number.isFinite(ordinalA) && ordinalA > 0 ? ordinalA : Number.MAX_SAFE_INTEGER;
-    const rankB = Number.isFinite(ordinalB) && ordinalB > 0 ? ordinalB : Number.MAX_SAFE_INTEGER;
-    return rankA - rankB || collator.compare(vehicleCode(a, 0), vehicleCode(b, 0))
-      || collator.compare(textValue(a.incoming_truck_id || a.id), textValue(b.incoming_truck_id || b.id));
-  })[0];
-};
-function VehicleBlocks({ vehicles, children, groupBy }: {
-  vehicles: RequestItem[];
-  children: (vehicle: RequestItem, index: number) => ReactNode;
-  groupBy?: (vehicle: RequestItem) => unknown;
-}) {
-  const groups = groupVehicleValues(vehicles, groupBy);
-  const shared = Boolean(groupBy) && groups.length === 1;
-  return <div style={{ width: "100%", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>{groups.map(({ vehicle, index, codes }) => (
-    <div key={vehicleKey(vehicle, index)} style={{ minWidth: 0, padding: shared ? "4px 0" : 10 }} className={shared
-      ? "py-1"
-      : "rounded-xl border border-slate-200 bg-slate-50 p-3"}>
-      {!shared && <div style={{ marginBottom: 8, display: "flex", flexDirection: "column", gap: 4 }}>{codes.map((code, codeIndex) => <p key={`${code}-${codeIndex}`} style={{ margin: 0, whiteSpace: "normal", overflowWrap: "anywhere", fontSize: 10, lineHeight: "16px", color: "#2563eb", fontWeight: 600 }}>{code}</p>)}</div>}
-      {children(vehicle, index)}
+function VehicleInfoCard({ vehicle }: { vehicle: RequestItem }) {
+  const fields = displayVehicleFields(vehicle).map(([label, raw]) => ({
+    label, value: /^(?:[-–—]+|ไม่มีข้อมูล|ยังไม่ระบุ|ไม่ระบุ|null|undefined|n\/a)$/i.test(raw) ? "" : raw
+  }));
+  const count = fields.filter(field => field.value).length;
+  const complete = count === fields.length;
+  return (
+    <div className="rounded-2xl bg-white px-3 py-2.5 border-0 shadow-none">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className={complete ? "font-semibold text-emerald-700" : "font-semibold text-amber-800"}>
+          {complete ? "ข้อมูลครบ" : count ? "ยังขาดข้อมูล" : "ยังไม่มีข้อมูล"} · {count}/{fields.length}
+        </span>
+        <span aria-hidden="true" className="flex gap-1">
+          {fields.map(({label,value}) => <span key={label} className={`h-1.5 w-4 rounded-full ${value ? "bg-emerald-500" : "bg-slate-200"}`} />)}
+        </span>
+      </div>
+      <dl className="m-0 text-[13px] leading-5">
+        {fields.map(({label,value}) => (
+          <div key={label} className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap py-1.5 last:pb-0 border-0 outline-none focus-visible:bg-blue-50 focus-visible:outline-blue-400" tabIndex={0}>
+            <dt className="shrink-0 text-slate-600">{label} :</dt>
+            <dd className="m-0 flex shrink-0 items-center gap-1">
+              {value ? <>
+                <span className="font-semibold text-slate-900">{value}</span>
+                <CircleCheck aria-hidden="true" size={14} className="text-emerald-600"/>
+              </> : <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-1.5 font-medium text-amber-800">
+                ยังไม่ระบุ <AlertTriangle aria-hidden="true" size={13}/>
+              </span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
     </div>
-  ))}</div>;
+  );
 }
+
 const inputClass = "h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 function Field({ label, children, className = "" }: { label: string; children: ReactNode; className?: string }) {
   return <div className={`min-w-0 ${className}`}><label className="mb-1.5 block text-[11px] font-bold text-slate-400">{label}</label>{children}</div>;
@@ -703,11 +724,11 @@ export default function SupplementPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [selectedRequest, setSelectedRequest] = useState<RequestItem | null>(null);
-  const [selectedDocumentNo, setSelectedDocumentNo] = useState("");
+  const [documentMode, setDocumentMode] = useState(false);
+  const [assessmentCars,setAssessmentCars] = useState<RequestItem[]>([]);
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [openDetailModal, setOpenDetailModal] = useState(false);
-  const [selectedDocumentLicenses, setSelectedDocumentLicenses] = useState<string[]>([]);
+
   const [searchText, setSearchText] = useState("");
   const [oldLicenseSearchInput, setOldLicenseSearchInput] = useState("");
   const [oldLicenseSearchItems, setOldLicenseSearchItems] = useState<string[]>([]);
@@ -971,8 +992,10 @@ export default function SupplementPage() {
     return numbers;
   }, [sortedDates, groupedByRequestDate, currentPage, pageSize, pagination.total_documents]);
   const visibleProcessOptions = useMemo(() => filterOptions.process_options.filter((option) => {
-    const step = Number(option.value.split("|")[0]);
-    return statusFilter === "all" || (statusFilter === "success" ? step === 8 : statusFilter === "cancel" ? step === 9 || step === 10 : step >= 0 && step < 8);
+    const name = option.value.split("|").slice(1).join("|").trim();
+    const cancelled = isCancelledProcess(name);
+    const success = name === "ส่งมอบคลังแล้ว";
+    return statusFilter === "all" || (statusFilter === "success" ? success : statusFilter === "cancel" ? cancelled : !success && !cancelled);
   }), [filterOptions.process_options, statusFilter]);
   const pageTitle = `รายการติดตามกอง${fleetGroupLabel}${dcFilter !== "all" ? ` ของ ${dcFilter}` : activeWarehouse && !isCenterUser ? ` ของ ${activeWarehouse}` : ""}`;
   const rangeLabel = hasRequestDateRange ? `${formatThaiDate(dateKey(requestDateRange[0].startDate))} - ${formatThaiDate(dateKey(requestDateRange[0].endDate))}` : "ทุกวันที่ขอ";
@@ -989,31 +1012,15 @@ export default function SupplementPage() {
   const calendarMax = lastRequestDate && lastRequestDate > currentMonthEnd ? lastRequestDate : currentMonthEnd;
   const calendarYears = Array.from(new Set([...(calendarOptions?.years ?? []), requestCalendarToday.getFullYear()]))
     .sort((a, b) => a - b);
-  const handleOpenDocument = (document: DocumentGroup) => {
-    const requestIds = Array.from(new Set(
-      document.vehicles
-        .map((vehicle) => textValue(vehicle.request_id))
-        .filter(Boolean),
-    ));
-    // ไม่ใช้ incoming_truck_id เป็น requestId และไม่เลือกคำขอแรกเงียบ ๆ
-    if (requestIds.length !== 1) {
-      setError(requestIds.length === 0
-        ? "ไม่พบ request_id ของเอกสารนี้ จึงยังเปิดการประเมินไม่ได้"
-        : "เอกสารนี้ผูกกับหลาย request_id ต้องให้ Modal รองรับหลายคำขอก่อน จึงจะเปิดข้อมูลได้ครบ");
-      return;
-    }
-    const request = assessmentReference(document.vehicles);
-    if (!request) { setError("ไม่พบข้อมูลรถของเอกสารนี้ กรุณารีเฟรชข้อมูล"); return; }
-    setSelectedDocumentNo(document.running_doc);
-    setSelectedDocumentLicenses(documentLicenses(document.vehicles));
-    setSelectedRequest(request);
+  const openAssessment = (cars: RequestItem[], asDocument: boolean) => {
+    setDocumentMode(asDocument);
+    setAssessmentCars(cars);
     setOpenDetailModal(true);
   };
   const handleCloseDetail = () => {
     setOpenDetailModal(false);
-    setSelectedRequest(null);
-    setSelectedDocumentNo("");
-    setSelectedDocumentLicenses([]);
+    setAssessmentCars([]);
+    void fetchRequests();
   };
   const addVehicleSearchItems = (value: string) => {
     const items = value.split(/[,;\n]+/).map((v) => v.trim()).filter(Boolean);
@@ -1496,38 +1503,88 @@ export default function SupplementPage() {
             <table className="fleet-document-table border-separate border-spacing-0 text-left text-xs" style={{ tableLayout: "fixed", width: 2200, minWidth: 2200, borderSpacing: 0 }}>
               <colgroup>{[60, 240, 90, 100, 210, 140, 230, 240, 300, 160, 220, 180].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
               <thead className="sticky top-0 z-20"><tr className="text-[11px] font-semibold text-white">
-                {["ลำดับ", "เลขที่เอกสาร", "DC Type", "DC", "ประเภทคำขอ", "ประเภทรถ", "Vendor (ผู้ให้บริการ)", "ข้อมูลรถคันใหม่", "วันที่ใช้งาน - วันที่สิ้นสุด", "ผู้ขอ", "สถานะ", "รายละเอียด"].map((column, index) => <th key={column} className={`whitespace-nowrap bg-blue-800 px-3 py-3 ${index === 0 ? "sticky left-0 z-30 text-center" : ""}`}>{index === 1 ? <button type="button" onClick={() => setDocumentSort((sort) => sort === "asc" ? "desc" : "asc")} className="inline-flex items-center gap-2" title="เรียงเลขเอกสารภายในหน้าปัจจุบัน">{column}{documentSort === "asc" ? <ArrowUp size={13} /> : documentSort === "desc" ? <ArrowDown size={13} /> : <ArrowUpDown size={13} />}</button> : column}</th>)}
+                {["ลำดับ", "เลขที่เอกสาร", "DC Type", "DC", "ประเภทคำขอ", "ประเภทรถ", "Vendor (ผู้ให้บริการ)", "รถเสริม", "วันที่ใช้งาน - วันที่สิ้นสุด", "ผู้ขอ", "สถานะ", "รายละเอียด"].map((column, index) => <th key={column} className={`whitespace-nowrap bg-blue-800 px-3 py-3 ${index === 0 ? "sticky left-0 z-30 text-center" : ""}`}>{index === 1 ? <button type="button" onClick={() => setDocumentSort((sort) => sort === "asc" ? "desc" : "asc")} className="inline-flex items-center gap-2" title="เรียงเลขเอกสารภายในหน้าปัจจุบัน">{column}{documentSort === "asc" ? <ArrowUp size={13} /> : documentSort === "desc" ? <ArrowDown size={13} /> : <ArrowUpDown size={13} />}</button> : column}</th>)}
               </tr></thead>
               <tbody>
                 {loading ? <tr><td colSpan={12} className="py-16 text-center text-slate-400"><RefreshCw size={24} className="mx-auto mb-3 animate-spin text-blue-500" />กำลังโหลดข้อมูล...</td></tr> : !groupedDocuments.length ? <tr><td colSpan={12} className="py-16 text-center text-slate-400"><Search size={28} className="mx-auto mb-3" />ไม่พบข้อมูลตามเงื่อนไขนี้</td></tr> : sortedDates.map((date) => <Fragment key={date}>
                   <tr><td colSpan={12} className="border-b border-slate-100 bg-blue-50 px-4 py-2"><div className="flex items-center gap-2 text-[11px] font-semibold text-blue-600"><CalendarDays size={13} />วันที่ขอ: {formatThaiDate(date)}<span className="text-slate-400">· {groupedByRequestDate[date].length} เอกสาร / {groupedByRequestDate[date].reduce((sum, document) => sum + document.vehicles.length, 0)} คันในเอกสาร</span></div></td></tr>
                   {groupedByRequestDate[date].map((document) => {
                     const { vehicles } = document;
-                    return <tr key={document.key} className="group bg-white hover:bg-blue-50/20 [&>td]:border-b [&>td]:border-slate-100 [&>td]:px-3 [&>td]:py-3 [&>td]:align-top">
-                      <td className="sticky left-0 z-10 bg-white text-center group-hover:bg-blue-50"><span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-slate-100 px-1 text-[11px] font-semibold text-slate-500">{documentRowNumbers.get(document.key)}</span></td>
-                      <td className="whitespace-nowrap"><p className="font-semibold text-slate-800">{document.running_doc || "ไม่ระบุเลขเอกสาร"}</p><span className="mt-2 inline-flex rounded-lg bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">{vehicles.length} คันในเอกสาร</span><div className="mt-2 space-y-1 text-[11px] text-slate-400">{uniqueValues(vehicles, (v) => normalizeDateKey(v.request_date || v.date)).map((value) => <p key={value}>ขอ: {formatThaiDate(value)}</p>)}</div></td>
-                      <td><DocumentValues vehicles={vehicles} getValue={(v) => v.dc_type} /></td>
-                      <td><DocumentValues vehicles={vehicles} getValue={(v) => v.dc_code} /></td>
-                      <td className="min-w-[170px]"><DocumentValues vehicles={vehicles} getValue={(v) => supplementRequestType(v.fleet_type)} /></td>
-                      <td><VehicleBlocks vehicles={vehicles} groupBy={(v) => textValue(v.new_truck_type || v.fleet_truck_type)}>{(v) => <p className="font-semibold">{v.new_truck_type || v.fleet_truck_type || "-"}</p>}</VehicleBlocks></td>
-                      <td><VehicleBlocks vehicles={vehicles} groupBy={(v) => textValue(v.new_vendor_name)}>{(v) => <p className="font-semibold">{v.new_vendor_name || "-"}</p>}</VehicleBlocks></td>
-                      {/* <td>{documentLicenses(vehicles).length ? <ul style={{ margin: 0, paddingLeft: 16, listStyleType: "disc" }}>
-                        {documentLicenses(vehicles).map((license) => <li key={license} style={{ marginBottom: 6, fontSize: 11, fontWeight: 600 }}>{license}</li>)}
-                      </ul> : <span className="text-slate-400">-</span>}</td> */}
-                      <td><VehicleBlocks vehicles={vehicles} groupBy={displayVehicleFields}>{(v) => {
-                        const fields = displayVehicleFields(v);
-                        return <div style={{ display: "grid", gridTemplateColumns: "70px minmax(0, 1fr)", columnGap: 8, rowGap: 5, fontSize: 11, lineHeight: "18px", width: "100%" }}>{fields.map(([label, value]) => <Fragment key={label}><span className="font-semibold text-slate-400">{label}</span><span className={`break-all font-semibold ${textValue(value) ? "text-slate-700" : "text-slate-400"}`}>{textValue(value) || "ไม่มีข้อมูล"}</span></Fragment>)}</div>;
-                      }}</VehicleBlocks></td>
-                      <td><VehicleBlocks vehicles={vehicles} groupBy={(v) => [normalizeDateKey(v.usage_date), v.usage_end_date?.trim() ? normalizeDateKey(v.usage_end_date) : "", normalizeStatus(v.status) === "cancel"]}>{(v) => { const remaining = remainingUsage(v.usage_date); return <><p className="whitespace-nowrap font-semibold">{formatThaiDate(v.usage_date)}{v.usage_end_date?.trim() ? ` - ${formatThaiDate(v.usage_end_date)}` : ""}</p>{normalizeStatus(v.status) !== "cancel" && <p className={`mt-1 whitespace-nowrap text-[11px] ${remaining.className}`}>{remaining.label}</p>}</>; }}</VehicleBlocks></td>
-                      <td><DocumentValues vehicles={vehicles} getValue={(v) => v.request_by} /></td>
-                      <td>{(() => {
-                        const reference = assessmentReference(vehicles); return reference ? <div className="rounded-xl border border-blue-100 bg-blue-50 p-3"><p className="text-[11px] font-semibold leading-5 text-blue-700">{getProcessStatus(reference)}</p><div className="mt-2 space-y-1 border-t border-blue-100 pt-2 text-[11px] text-slate-600">
-                          <p>วันที่เริ่ม: {reference.latest_process_str_date ? formatThaiDate(reference.latest_process_str_date) : "-"}</p>
-                          <p>วันที่สิ้นสุด: {reference.latest_process_end_date ? formatThaiDate(reference.latest_process_end_date) : "-"}</p>
-                        </div></div> : <span className="text-amber-600">ไม่พบข้อมูลรถอ้างอิง</span>;
-                      })()}</td>
-                      <td><button type="button" onClick={() => handleOpenDocument(document)} className="inline-flex h-9 min-w-[110px] items-center justify-center rounded-xl bg-blue-700 px-3 text-[11px] font-semibold text-white hover:bg-blue-800">ประเมิน</button></td>
-                    </tr>;
+                    return (
+                      <Fragment key={document.key}>
+                        <tr className="group bg-white hover:bg-blue-50/20 [&>td]:border-b [&>td]:border-slate-100 [&>td]:px-3 [&>td]:py-3 [&>td]:align-top">
+                          <td className="sticky left-0 z-10 bg-white text-center group-hover:bg-blue-50"><span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-slate-100 px-1 text-[11px] font-semibold text-slate-500">{documentRowNumbers.get(document.key)}</span></td>
+                          <td colSpan={9} className="bg-blue-50/40"><div className="flex flex-wrap items-center gap-3"><p className="font-semibold text-slate-800">{document.running_doc || "ไม่ระบุเลขเอกสาร"}</p><span className="inline-flex rounded-lg bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">{vehicles.length} คันในเอกสาร</span></div></td>
+                          <td><DocumentProgress vehicles={vehicles} /></td>
+                          <td>
+                            <button type="button" disabled={!vehicles.length}
+                              onClick={() => openAssessment(vehicles, true)}
+                              aria-label={`ประเมินเอกสาร ${document.running_doc}`}
+                              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300">
+                              <ClipboardList size={17} /> ประเมินเอกสาร
+                            </button>
+                            <p className="mt-1.5 whitespace-normal break-all text-[11px] text-slate-500">
+                              ดูและประเมินรถ {vehicles.length} คัน
+                            </p>
+                          </td>
+                        </tr>
+                        {vehicles.map((vehicle, index) => {
+                          const unitCode = textValue(vehicle.unit_code);
+                          const canAssess = Boolean(unitCode && textValue(vehicle.request_id));
+                          const isRejected = isCancelledProcess(textValue(vehicle.current_process || vehicle.latest_process_name));
+                          const remaining = remainingUsage(vehicle.usage_date);
+                          return (
+                            <tr key={vehicleKey(vehicle, index)} className="bg-slate-50/70 [&>td]:border-b [&>td]:border-slate-100 [&>td]:px-3 [&>td]:py-2.5">
+                              <td className="sticky left-0 z-10 bg-slate-50" />
+                              <td>
+                                <div className="flex min-w-0 items-center gap-2 pl-3">
+                                  <span aria-hidden="true" className="h-3 w-4 shrink-0 rounded-bl border-b border-l border-slate-300" />
+                                  <span className="break-all font-semibold text-slate-800">
+                                    {unitCode || `คันที่ ${index + 1} · ไม่มี unit_code`}
+                                  </span>
+                                </div>
+                                <p className="mt-1 pl-3 text-[11px] text-slate-500">วันที่ขอ {formatThaiDate(vehicle.request_date || vehicle.date) || "-"}</p>
+                              </td>
+                              <td>{vehicle.dc_type || "-"}</td>
+                              <td>{vehicle.dc_code || "-"}</td>
+                              <td>{supplementRequestType(vehicle.fleet_type) || "-"}</td>
+                              <td className="font-semibold">{vehicle.new_truck_type || vehicle.fleet_truck_type || "-"}</td>
+                              <td className="font-semibold">{vehicle.new_vendor_name || "-"}</td>
+                              <td>
+                                <VehicleInfoCard vehicle={vehicle} />
+                              </td>
+                              <td>
+                                <p className="font-semibold">{formatThaiDate(vehicle.usage_date) || "-"}{vehicle.usage_end_date?.trim() ? ` - ${formatThaiDate(vehicle.usage_end_date)}` : ""}</p>
+                                {normalizeStatus(vehicle.status) !== "cancel" && <p className={`mt-1 text-[11px] ${remaining.className}`}>{remaining.label}</p>}
+                              </td>
+                              <td>{vehicle.request_by || "-"}</td>
+                              <td>
+                                <p className={`font-semibold ${isRejected ? "text-red-700" : "text-blue-700"}`}>
+                                  {getProcessStatus(vehicle)}
+                                </p>
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  {formatThaiDate(vehicle.latest_process_str_date ?? undefined) || "-"} – {formatThaiDate(vehicle.latest_process_end_date ?? undefined) || "-"}
+                                </p>
+                              </td>
+                              <td>
+                                {canAssess ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAssessment([vehicle], false)}
+                                    aria-label={`ประเมิน ${unitCode}`}
+                                    className="inline-flex min-h-9 items-center justify-center rounded-xl bg-blue-700 px-3 text-[11px] font-semibold text-white hover:bg-blue-800"
+                                  >
+                                    ประเมิน
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-500">ข้อมูลรถไม่ครบ</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </Fragment>
+                    );
                   })}
                 </Fragment>)}
               </tbody>
@@ -1574,7 +1631,16 @@ export default function SupplementPage() {
 
       {portalTarget && createPortal(<div style={{ position: "relative", zIndex: 100000 }}>
         <ExportTrackFleet open={openExportModal} onClose={() => setOpenExportModal(false)} requests={visibleRequests.map((item) => ({ ...item, id: item.id == null || item.id === "" ? null : Number.isSafeInteger(Number(item.id)) ? Number(item.id) : null }))} dcLabel={selectedDcLabel} exportApiUrl={exportApiUrl} />
-        <FlowSupplementModal documentNo={selectedDocumentNo} open={openDetailModal} requestId={selectedRequest?.request_id ?? null} vehicleNo={selectedRequest?.unit_code || selectedRequest?.warehouse_vehicle_no || selectedRequest?.vehicle_no || null} documentMode referenceVehicleNo={selectedRequest?.warehouse_vehicle_no ?? selectedRequest?.vehicle_info?.vehicle_no ?? null} replacedOldLicenses={selectedDocumentLicenses} onClose={handleCloseDetail} />
+        {openDetailModal && <FlowSupplementModal open documentMode={documentMode}
+          requestId={documentMode ? null : assessmentCars[0]?.request_id ?? null} vehicleNo={documentMode ? null : assessmentCars[0]?.unit_code ?? null}
+          documentNo={assessmentCars.length ? getDocumentGroupInfo(assessmentCars[0],0).displayDocument : ""}
+          replacedOldLicenses={assessmentCars.flatMap(car => car.replaced_old_licenses?.length
+            ? car.replaced_old_licenses : Array.isArray(car.license_replace) ? car.license_replace : [car.license_replace])}
+          vehicles={assessmentCars.map(car => {
+            const fields = displayVehicleFields(car);
+            return { requestId:textValue(car.request_id), unitCode:textValue(car.unit_code),
+              driver_name:fields[0][1],car_license:fields[1][1],driver_phone:fields[2][1] };
+          })} onClose={handleCloseDetail} />}
       </div>, portalTarget)}
 
     </div>

@@ -63,11 +63,21 @@ const COLUMNS: { label: string; sort?: SortKey }[] = [
 ];
 
 function normalizeStatus(value: unknown): string {
-  return text(value).toLowerCase();
+  const status = text(value).toLowerCase();
+  return status === "partial_approved" ? "fbp_pending" : status;
 }
+
 function statusLabel(raw: string): string {
   const status = normalizeStatus(raw);
-  if (status === "fbp_pending" || status === "reject_by_fbp" || status === "progress") return LABELS[status];
+
+  if (
+    status === "fbp_pending" ||
+    status === "reject_by_fbp" ||
+    status === "progress"
+  ) {
+    return LABELS[status];
+  }
+
   return raw || "-";
 }
 function statusClass(status: string): string {
