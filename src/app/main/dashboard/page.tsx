@@ -161,6 +161,23 @@ function vehicleKey(
 function asRecords<T>(value: T | T[] | null | undefined): T[] {
   return value == null ? [] : Array.isArray(value) ? value : [value];
 }
+function vehicleIndex(rows: FleetRequest[]) {
+  const result = new Map<string, FleetRequest>();
+  for (const row of rows) {
+    const direct = vehicleKey(row.id, row.vehicle_no ?? null);
+    if (direct) {
+      result.set(direct, row);
+      continue;
+    }
+    for (const record of asRecords(row.vehicle_warehouse_info ?? row.vehicle_info)) {
+      if (record.request_id != null && String(record.request_id).trim() !== String(row.id).trim()) continue;
+      const key = vehicleKey(row.id, record.vehicle_no);
+      if (key) result.set(key, row);
+    }
+  }
+  return result;
+}
+
 function groupFleetByDc(requests: FleetRequest[]): DcSummary[] {
   const groups = new Map<string, DcSummary>();
   for (const item of requests) {
@@ -173,7 +190,7 @@ function groupFleetByDc(requests: FleetRequest[]): DcSummary[] {
       red: 0,
       total: 0,
     };
-    if (item.status === "success") {
+    if (dashboardStatusGroup(item.status) === "success") {
       current.green += qty;
     } else {
       current.red += qty;
@@ -423,9 +440,14 @@ function buildDeliveryTimeline(
   flowRecords: FlowRecord[] = EMPTY_FLOW,
   processes: ProcessDefinition[] = EMPTY_PROCESSES,
 ): TimelinePoint[] {
+  const vehicles = vehicleIndex(requests);
   const requestIds = new Set(
     requests.map(row => String(row.id ?? "").trim()).filter(Boolean),
   );
+  // Request-level rows without vehicle numbers can still use the warehouse feed.
+  const knownIds = new Set(Array.from(vehicles.keys(), key => JSON.parse(key)[0] as string));
+  const inScope = (id: FleetId | undefined, key: string) =>
+    !knownIds.has(String(id ?? "").trim()) || vehicles.has(key);
   const levels = new Map(
     processes.map(row => [
       String(row.id).trim(),
@@ -456,7 +478,7 @@ function buildDeliveryTimeline(
     if (!requestIds.has(String(row.request_id ?? "").trim())) continue;
     const key = vehicleKey(row.request_id, row.vehicle_no);
     const day = calendarDate(row.warehouse_plan_date);
-    if (key && day) plannedDates.set(key, day);
+    if (key && inScope(row.request_id, key) && day) plannedDates.set(key, day);
   }
   for (const row of flows) {
     if (!requestIds.has(String(row.request_id ?? "").trim())) continue;
@@ -468,7 +490,7 @@ function buildDeliveryTimeline(
     const key = vehicleKey(row.request_id, row.vehicle_no);
     const day = calendarDate(row.str_date);
     if (
-      key &&
+      key && inScope(row.request_id, key) &&
       day &&
       (!actualDates.has(key) || day < actualDates.get(key)!)
     ) {
@@ -1018,6 +1040,39 @@ function FleetStatusByDc({
     (apiCardState.scope !== summaryScope || (!apiCardState.summary && !apiCardState.error)));
   const filteredCardSummary = summaryScope && apiCardState.scope === summaryScope && apiCardState.summary
     ? apiCardState.summary : localCardSummary;
+  const dashboardRef = useRef<HTMLElement>(null);
+  // A fixed-height app shell can clip a full-length dashboard.
+  useEffect(() => {
+    const dashboard = dashboardRef.current;
+    if (!dashboard) return;
+    const restored = new Map<HTMLElement, [string, string]>();
+    const checkScroll = () => {
+      for (let box = dashboard.parentElement; box; box = box.parentElement) {
+        const root = box === document.documentElement;
+        const height = root ? window.innerHeight : box.clientHeight;
+        if (!height || box.scrollHeight <= height + 1) continue;
+        const mode = getComputedStyle(box).overflowY;
+        if (mode !== "hidden" && mode !== "clip") continue;
+        if (restored.has(box)) continue;
+        restored.set(box, [box.style.getPropertyValue("overflow-y"), box.style.getPropertyPriority("overflow-y")]);
+        box.style.setProperty("overflow-y", "auto", "important");
+      }
+    };
+    const observer = new ResizeObserver(checkScroll);
+    for (let box: HTMLElement | null = dashboard; box; box = box.parentElement) observer.observe(box);
+    window.addEventListener("resize", checkScroll);
+    checkScroll();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", checkScroll);
+      restored.forEach(([value, priority], box) => {
+        if (box.style.overflowY !== "auto") return;
+        if (value) box.style.setProperty("overflow-y", value, priority);
+        else box.style.removeProperty("overflow-y");
+      });
+    };
+  }, []);
+
   const stageScrollRef = useRef<HTMLDivElement>(null);
   const monthScrollRef = useRef<HTMLDivElement>(null);
   const monthPickerDialogRef = useRef<HTMLDialogElement>(null);
@@ -1236,13 +1291,6 @@ function FleetStatusByDc({
     }, 0);
 
   // Export the same filtered rows, visible stages and selected months as the web tables.
-  const syncReportScroll = (source: "stage" | "month") => {
-    const from = source === "stage" ? stageScrollRef.current : monthScrollRef.current;
-    const to = source === "stage" ? monthScrollRef.current : stageScrollRef.current;
-    if (from && to && Math.abs(to.scrollTop - from.scrollTop) > 1) to.scrollTop = from.scrollTop;
-    setVendorTooltip(null);
-  };
-
   const exportFleetExcel = async () => {
     if (exportingFleetExcel || isLoading || activeError || !stageGroups.length) return;
     setExportingFleetExcel(true);
@@ -1478,53 +1526,10 @@ function FleetStatusByDc({
     return rows;
   }, [filteredRequests]);
   const statusTotal = summary.reduce((sum, row) => sum + row.qty, 0);
-  const totals = useMemo(() => {
-    const result = filteredRequests.reduce((acc, item) => {
-      const qty = Number(item.qty);
-      if (!Number.isFinite(qty) || qty <= 0) return acc;
-      const status = dashboardStatusGroup(item.status);
-      if (status === "success") acc.delivered += qty;
-      if (status === "tcas" && Number.isInteger(Number(item.latest_process_level)) && Number(item.latest_process_level) >= 0 && Number(item.latest_process_level) <= 7) acc.remaining += qty;
-      return acc;
-    }, { delivered: 0, remaining: 0 });
-    return { ...result, total: result.delivered + result.remaining };
-  }, [filteredRequests]);
-
-  // ตรวจสอบรายการ TCAS ที่ไม่ถูกนับใน Pending ขั้นตอน 1–7
-  useEffect(() => {
-    const step8: FleetRequest[] = [];
-    const unspecifiedOrOther: FleetRequest[] = [];
-    for (const row of filteredRequests) {
-      if (dashboardStatusGroup(row.status) !== "tcas") continue;
-      const rawLevel = String(row.latest_process_level ?? "").trim();
-      const level = rawLevel === "" ? NaN : Number(rawLevel);
-      if (level === 8) step8.push(row);
-      else if (!Number.isInteger(level) || level < 1 || level > 8) unspecifiedOrOther.push(row);
-    }
-    const toLogRow = (row: FleetRequest) => ({
-      request_id: row.id,
-      incoming_truck_id: row.incoming_truck_id,
-      running_doc: row.running_doc,
-      unit_code: row.unit_code,
-      vehicle_no: row.vehicle_no,
-      dc_code: row.dc_code,
-      fleet_type: row.fleet_type,
-      status: row.status,
-      qty: row.qty,
-      latest_process_level: row.latest_process_level,
-      latest_process_name: row.latest_process_name,
-    });
-    console.groupCollapsed("[Dashboard] ตรวจสอบ TCAS ขั้นตอน 8 และขั้นตอนอื่น");
-    console.log("ขั้นตอน 8: จำนวนรายการ", step8.length);
-    console.table(step8.map(toLogRow));
-    console.log("ไม่ระบุขั้นตอน / นอกช่วง 1–8: จำนวนรายการ", unspecifiedOrOther.length);
-    console.table(unspecifiedOrOther.map(toLogRow));
-    console.log("ข้อมูลเต็ม ขั้นตอน 8:", step8);
-    console.log("ข้อมูลเต็ม ไม่ระบุขั้นตอน / นอกช่วง 1–8:", unspecifiedOrOther);
-    console.groupEnd();
-  }, [filteredRequests]);
-
-  const pendingStageTooltip = useMemo(() => {
+  const { deliveryStages, totals, pendingStageTooltip, unmatched, unmatchedQty } = useMemo(() => {
+    const defaultNames = ["จัดสรร FBP ออกรถ", "ออกหนังสือจัดสรร", "พิจารณาอนุมัติสินเชื่อ", "ส่งมอบ Chassis", "ประกอบตู้ และอุปกรณ์", "จดทะเบียนรถขนส่ง", "จัดหาพนักงานขับรถ"];
+    const unmatched: { row: FleetRequest; reason: string; qty: number }[] = [];
+    let delivered = 0;
     const stages = Array.from({ length: 7 }, (_, index) => ({
       level: index + 1, names: new Set<string>(), qty: 0,
     }));
@@ -1536,36 +1541,41 @@ function FleetStatusByDc({
         stages[level - 1].names.add(name);
     }
     for (const row of filteredRequests) {
-      if (dashboardStatusGroup(row.status) !== "tcas") continue;
+      const status = dashboardStatusGroup(row.status);
       const qty = Number(row.qty);
       if (!Number.isFinite(qty) || qty <= 0) continue;
+      if (status === "success") {
+        delivered += qty;
+        continue;
+      }
+      if (status !== "tcas") continue;
       const level = Number(row.latest_process_level);
       const name = String(row.latest_process_name ?? "").trim();
       if (Number.isInteger(level) && level >= 1 && level <= 7) {
         stages[level - 1].qty += qty;
         if (name) stages[level - 1].names.add(name);
+      } else {
+        const raw = String(row.latest_process_level ?? "").trim();
+        const reason = !raw ? "ไม่มีเลขขั้นตอน" : level === 8
+          ? "STEP 8 แต่สถานะยังเป็น TCAS"
+          : "ขั้นตอนนอกช่วง 1–7 (" + raw + ")";
+        unmatched.push({ row, qty, reason });
       }
     }
+    const remaining = stages.reduce((sum, stage) => sum + stage.qty, 0);
+    const deliveryStages = stages.map(({ level, qty }) => ({
+      level, qty, name: defaultNames[level - 1],
+    }));
+    deliveryStages.push({ level: 8, name: "ส่งมอบรถเข้าคลัง", qty: delivered });
     const lines = stages.map(stage => {
       const name = Array.from(stage.names).join(" / ");
       return `ขั้นตอน ${stage.level}${name ? `: ${name}` : ""} — ${formatNumber(stage.qty)} คัน`;
     });
-    return ["รายละเอียดรถที่อยู่ระหว่างดำเนินการ", ...lines,
-      `รวม ${formatNumber(stages.reduce((sum, stage) => sum + stage.qty, 0))} คัน`].join("\n");
+    const pendingStageTooltip = ["รายละเอียดรถที่อยู่ระหว่างดำเนินการ", ...lines,
+      `รวม ${formatNumber(remaining)} คัน`].join("\n");
+    const unmatchedQty = unmatched.reduce((sum, item) => sum + item.qty, 0);
+    return { deliveryStages, pendingStageTooltip, unmatched, unmatchedQty, totals: { remaining, delivered, total: remaining + delivered } };
   }, [filteredRequests, processes, apiProcesses]);
-  // แยกจำนวนตามขั้นตอนโดยใช้เงื่อนไขเดียวกับ Pending และ Actual
-  const deliveryStages = useMemo(() => {
-    const defaultNames = ["จัดสรร FBP ออกรถ", "ออกหนังสือจัดสรร", "พิจารณาอนุมัติสินเชื่อ", "ส่งมอบ Chassis", "ประกอบตู้ และอุปกรณ์", "จดทะเบียนรถขนส่ง", "จัดหาพนักงานขับรถ"];
-    const stages = defaultNames.map((name, index) => ({ level: index + 1, name, qty: 0 }));
-    for (const row of filteredRequests) {
-      if (dashboardStatusGroup(row.status) !== "tcas") continue;
-      const level = Number(row.latest_process_level);
-      const qty = Number(row.qty);
-      if (!Number.isInteger(level) || level < 1 || level > 7 || !Number.isFinite(qty) || qty <= 0) continue;
-      stages[level - 1].qty += qty;
-    }
-    return [...stages, { level: 8, name: "ส่งมอบรถเข้าคลัง", qty: totals.delivered }];
-  }, [filteredRequests, totals.delivered]);
   const completion = percentage(totals.delivered, totals.total);
   const pendingPercentage = percentage(totals.remaining, totals.total);
   const hasFilters = requestTypeFilter !== "all" || selectedYear !== currentYear || monthFilter !== "all" || dcTypeFilter !== "all" || areaFilter !== "all" || fbpFilter !== "all" || statusFilter !== "all" || truckTypeFilter !== "all";
@@ -1601,6 +1611,7 @@ function FleetStatusByDc({
     .join(" ");
   return (
     <section
+      ref={dashboardRef}
       className="fleet-dashboard"
       aria-label={displayTitle}
       aria-busy={isLoading || timelineLoading}
@@ -2020,6 +2031,39 @@ function FleetStatusByDc({
   .fleet-monthly-bars-scroll .fleet-chart-month{font-size:26px}
   .fleet-timeline .fleet-chart-month{font-size:22px}
 }
+
+.fleet-dashboard {
+  height: auto;
+  max-height: none;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.fleet-dashboard .fleet-report-block .fleet-stage-table {
+  height: auto;
+  max-height: none;
+}
+
+.fleet-dashboard .fleet-report-block,
+.fleet-dashboard .fleet-report-block .fleet-stage-layout,
+.fleet-dashboard .fleet-report-block .fleet-stage-layout > .fleet-panel,
+.fleet-dashboard .fleet-report-block .fleet-stage-scroll {
+  height: auto;
+  max-height: none;
+  flex: none;
+}
+.fleet-dashboard .fleet-report-block,
+.fleet-dashboard .fleet-report-block .fleet-stage-layout > .fleet-panel {
+  overflow: visible;
+}
+.fleet-dashboard .fleet-report-block .fleet-stage-layout,
+.fleet-dashboard .fleet-report-block .fleet-stage-scroll {
+  overflow-x: auto;
+  overflow-y: auto;
+}
+.fleet-dashboard .fleet-report-block .fleet-stage-layout {
+  grid-auto-rows: max-content;
+  border-radius: 0 0 16px 16px;
+}
       `}
 </style>
       <header className="fleet-heading">
@@ -2203,6 +2247,18 @@ function FleetStatusByDc({
             </div>
             <div className="delivery-stage-total"><span>รวม</span><strong>{metricValue(totals.total)} คัน</strong></div>
             <p>ขั้นตอน 1–7 เฉพาะ TCAS · ขั้นตอน 8 แสดงยอดส่งมอบแล้ว</p>
+            {unmatchedQty > 0 && (
+              <details style={{ marginTop: 10, background: "#fff7ed", padding: 10, borderRadius: 8, color: "#854d0e" }}>
+                <summary style={{ cursor: "pointer", fontWeight: 700 }}>ดูรายการ TCAS ที่ไม่รวมใน STEP 1–8 · {metricValue(unmatchedQty)} คัน</summary>
+                {unmatched.map(({ row, qty, reason }, index) => (
+                  <div key={index} style={{ borderTop: "1px solid #fed7aa", padding: "8px 0", overflowWrap: "anywhere" }}>
+                    <strong>{row.running_doc || "คำขอ " + (row.id ?? "—")} · {row.dc_code || "ไม่ระบุคลัง"} · {formatNumber(qty)} คัน</strong>
+                    <div>เลขรถ {row.vehicle_no ?? "—"} · รหัสรถ {row.unit_code || "—"} · ID รถเข้า {row.incoming_truck_id ?? "—"}</div>
+                    <div>{reason} · {row.latest_process_name || "ไม่มีชื่อขั้นตอน"} · สถานะ {row.status}</div>
+                  </div>
+                ))}
+              </details>
+            )}
           </section>
         </div>
       </div>
@@ -2373,15 +2429,19 @@ function FleetStatusByDc({
                         <text x={x + 16} y="65" fill="#64748b" fontSize="15">แผนสะสม: {formatNumber(item.planned)} คัน</text>
                         <text x={x + 16} y="90" fill="#2563eb" fontSize="15">ส่งมอบจริงสะสม: {item.actual === null ? "ไม่มีข้อมูล" : `${formatNumber(item.actual)} คัน`}</text>
                         <text x={x + 16} y="115" fill={gap !== null && gap < 0 ? "#ea580c" : "#059669"} fontSize="15">{gapLabel}</text>
+                        <text x={x + 16} y="150" fill="#334155" fontSize="13" fontWeight="700">ปัจจุบัน STEP 1–8</text>
+                        <text x={x + 228} y="150" textAnchor="end" fill="#334155" fontSize="13" fontWeight="700">{formatNumber(totals.total)} คัน</text>
+                        <text x={x + 16} y="174" fill="#64748b" fontSize="13">{unmatchedQty > 0 && unmatchedQty === statusTotal - totals.total ? "TCAS นอก STEP 1–8" : "นอกกลุ่ม STEP 1–8"}</text>
+                        <text x={x + 228} y="174" textAnchor="end" fill="#64748b" fontSize="13">{formatNumber(statusTotal - totals.total)} คัน</text>
                         <line x1={x + 242} x2={x + 242} y1="27" y2="189" stroke="#e4eaf2" />
                         <text x={x + 257} y="36" fill="#16243a" fontSize="15" fontWeight="700">จำนวนรถในแต่ละสถานะ</text>
-                        <text x={x + 257} y="53" fill="#62738a" fontSize="12">สถานะปัจจุบันตามกลุ่มการ์ด</text>
+                        <text x={x + 257} y="53" fill="#62738a" fontSize="12">สถานะปัจจุบันตามตัวกรอง</text>
                         {summary.map((row, index) => <g key={row.key}>
                           <circle cx={x + 261} cy={69 + index * 18} r="3" fill={row.color} />
-                          <text x={x + 272} y={73 + index * 18} fill="#41536d" fontSize="13">{row.label}</text>
+                          <text x={x + 272} y={73 + index * 18} fill="#41536d" fontSize="13">{row.key === "tcas" ? "ติดตามกองรถ (TCAS)" : row.label}</text>
                           <text x={x + 534} y={73 + index * 18} textAnchor="end" fill={row.color} fontSize="13" fontWeight="700">{formatNumber(row.qty)} คัน</text>
                         </g>)}
-                        <text x={x + 257} y="188" fill="#16243a" fontSize="14" fontWeight="700">รวมทั้งหมด</text>
+                        <text x={x + 257} y="188" fill="#16243a" fontSize="14" fontWeight="700">รวมทุกสถานะที่กรอง</text>
                         <text x={x + 534} y="188" textAnchor="end" fill="#16243a" fontSize="14" fontWeight="700">{formatNumber(statusTotal)} คัน</text>
                       </g>
                     );
@@ -2513,7 +2573,7 @@ function FleetStatusByDc({
       <div className="fleet-stage-layout">
         <article className="fleet-panel fleet-stage-panel">
           <div className="fleet-panel-header"><div><h3>ประเภทรถแยกตามขั้นตอน</h3><p className="fleet-panel-description">{dcTypeFilter === "all" ? "ทุกประเภทคลัง" : dcTypeFilter} · จัดกลุ่มตามคลังและประเภทรถ · นับขั้นตอนปัจจุบันของแต่ละคัน · ยอดรวมแยก STEP 1–8 และ 1–10</p></div><button type="button" className="fleet-step-toggle" aria-expanded={showClosedSteps} onClick={() => { setShowClosedSteps(open => !open); setVendorTooltip(null); }}>{showClosedSteps ? "▾ ซ่อน STEP 9–10" : "▸ แสดง STEP 9–10"}</button></div>
-          {isLoading || activeError || stageGroups.length === 0 ? <div className="fleet-empty">{isLoading ? "กำลังโหลดข้อมูล..." : activeError ? "ไม่สามารถแสดงข้อมูลได้" : "ไม่พบข้อมูลตามตัวกรอง"}</div> : <div className="fleet-stage-scroll" ref={stageScrollRef} onScroll={() => syncReportScroll("stage")}>
+          {isLoading || activeError || stageGroups.length === 0 ? <div className="fleet-empty">{isLoading ? "กำลังโหลดข้อมูล..." : activeError ? "ไม่สามารถแสดงข้อมูลได้" : "ไม่พบข้อมูลตามตัวกรอง"}</div> : <div className="fleet-stage-scroll" ref={stageScrollRef} onScroll={() => setVendorTooltip(null)}>
             <table className="fleet-stage-table fleet-locked-table">
               <thead><tr><th scope="col" className="fleet-lock-dc">กลุ่ม DC</th><th scope="col" className="fleet-lock-truck">คลัง / ประเภทรถ</th>{orderedStageColumns.map(column => typeof column === "string" ? <th key={column} scope="col" className="fleet-total-heading">{column === "total8" ? "รวม STEP 1–8" : "รวม STEP 1–10"}<span className="fleet-header-unit">จำนวนคัน</span></th> : <th key={column.key} scope="col" data-stage={column.level}><span className="fleet-step-name">{column.level ? `[${column.level}] ` : ""}{column.name}</span></th>)}</tr></thead>
               <tbody>{stageGroups.map(([key, group], groupIndex) => <Fragment key={key}>
@@ -2556,7 +2616,7 @@ function FleetStatusByDc({
             <p className="fleet-panel-description">
               ตาม warehouse_plan_date · จำนวนรายเดือน · ปี {selectedYear + 543}
             </p><button type="button" className="fleet-month-counter fleet-month-open" aria-haspopup="dialog" onClick={() => monthPickerDialogRef.current?.showModal()}>เลือกเดือน · {selectedSummaryMonths.length}/6 ▾</button></div>
-          {isLoading || activeError || stageGroups.length === 0 ? <div className="fleet-empty">{isLoading ? "กำลังโหลดข้อมูล..." : activeError ? "ไม่สามารถแสดงข้อมูลได้" : "ไม่พบข้อมูลตามตัวกรอง"}</div> : <div className="fleet-stage-scroll" ref={monthScrollRef} onScroll={() => syncReportScroll("month")}>
+          {isLoading || activeError || stageGroups.length === 0 ? <div className="fleet-empty">{isLoading ? "กำลังโหลดข้อมูล..." : activeError ? "ไม่สามารถแสดงข้อมูลได้" : "ไม่พบข้อมูลตามตัวกรอง"}</div> : <div className="fleet-stage-scroll" ref={monthScrollRef} onScroll={() => setVendorTooltip(null)}>
             <table className="fleet-stage-table fleet-month-table"><thead><tr>{sixMonthSummary.map(month => <th key={month.key} scope="col"><span className="fleet-step-name">{month.label}</span></th>)}</tr></thead>
               <tbody>{stageGroups.map(([key, group]) => <Fragment key={key}>
                 <tr className="fleet-dc-group"><td colSpan={selectedSummaryMonths.length}><span className="fleet-warehouse-marker" aria-hidden="true" />{group.dcCode}</td></tr>
